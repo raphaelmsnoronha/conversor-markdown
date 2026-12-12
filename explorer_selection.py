@@ -24,9 +24,9 @@ def get_selected_files() -> list[Path]:
     if foreground in _EXPLORER_CLASSES | _DESKTOP_CLASSES:
         # Só envia Ctrl+C quando o foco está no Explorer ou na área de trabalho:
         # em outro programa (Word, navegador) isso mexeria na área de transferência.
-        clipboard = _get_selected_file_from_clipboard_fallback()
-        if clipboard:
-            return [clipboard]
+        copied = _get_selected_files_from_clipboard_fallback()
+        if copied:
+            return copied
     return _ask_files_manually()
 
 
@@ -62,35 +62,44 @@ def _get_selected_files_from_explorer() -> list[Path]:
     return []
 
 
-def _get_selected_file_from_clipboard_fallback() -> Path | None:
+def _get_selected_files_from_clipboard_fallback() -> list[Path]:
     try:
         import keyboard
-        import pyperclip
+        import pywintypes
+        import win32clipboard
+        import win32con
     except ImportError:
-        return None
+        return []
 
     try:
-        previous_text = pyperclip.paste()
-    except Exception:
-        previous_text = ""
-
-    try:
-        keyboard.send("ctrl+c")
-        time.sleep(0.15)
-        copied = pyperclip.paste().strip().strip('"')
-        candidate = Path(copied)
-        if copied and candidate.is_file():
-            return candidate
-    except Exception:
-        return None
-    finally:
+        win32clipboard.OpenClipboard()
         try:
-            if previous_text:
-                pyperclip.copy(previous_text)
-        except Exception:
-            pass
+            # Materializa uma lista antiga antes de medir a sequência. O Windows
+            # pode só atualizar a sequência quando o dono entrega os dados.
+            if win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
+                win32clipboard.GetClipboardData(win32con.CF_HDROP)
+            previous = win32clipboard.GetClipboardSequenceNumber()
+        finally:
+            win32clipboard.CloseClipboard()
+        keyboard.send("ctrl+c")
+        deadline = time.monotonic() + 0.6
+        while time.monotonic() < deadline:
+            try:
+                win32clipboard.OpenClipboard()
+                try:
+                    if win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
+                        paths = win32clipboard.GetClipboardData(win32con.CF_HDROP)
+                        if win32clipboard.GetClipboardSequenceNumber() != previous:
+                            return [path for item in paths if (path := Path(item)).is_file()]
+                finally:
+                    win32clipboard.CloseClipboard()
+            except pywintypes.error:
+                pass  # o Explorer pode ainda estar publicando a seleção
+            time.sleep(0.05)
+    except Exception:
+        return []
 
-    return None
+    return []
 
 
 def _ask_files_manually() -> list[Path]:

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+
+from atomic_files import staged_text
 
 APP_NAME = "MD Noronha"
 APP_ID = "Noronha.MDNoronha"
@@ -53,67 +58,99 @@ def config_path() -> Path:
 
 
 def _read_raw(path: Path) -> dict[str, Any]:
-    """Lê o config.json; arquivo ausente, vazio ou com erro de digitação vira {}."""
+    with path.open("r", encoding="utf-8-sig") as file:
+        data = json.load(file)
+    if not isinstance(data, dict):
+        raise ValueError("O conteúdo do config.json precisa ser um objeto JSON.")
+    return data
+
+
+def _valid_setting(key: str, value: Any, default: Any) -> bool:
+    if type(value) is not type(default):
+        return False
+    if type(value) is int:
+        minimum = 1 if key == "pdf_render_dpi" else 0
+        return minimum <= value <= 2**31 - 1
+    if key == "mask_names":
+        return all(isinstance(name, str) and isinstance(alias, str) for name, alias in value.items())
+    if key == "theme":
+        return value in ("auto", "claro", "escuro")
+    if key == "output_mode":
+        return value == "same_folder"
+    return True
+
+
+@contextmanager
+def _config_lock(path: Path) -> Iterator[None]:
+    # O lock fica em um arquivo estável, pois o JSON é substituído a cada gravação.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a+b") as lock:
+        lock.seek(0)
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield  # fechar o descritor libera o lock, inclusive em caso de erro
+
+
+def _write_config(path: Path, data: dict[str, Any]) -> None:
+    with staged_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n") as temporary:
+        os.replace(temporary, path)
+
+
+def _config_snapshot() -> tuple[dict[str, Any], str]:
+    path = config_path()
     try:
-        with path.open("r", encoding="utf-8-sig") as file:
-            data = json.load(file)
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        with _config_lock(path):
+            try:
+                return _read_raw(path), ""
+            except FileNotFoundError:
+                _write_config(path, asdict(AppConfig()))
+                return {}, ""
+    except OSError:
+        # Uma instalação somente para leitura ainda pode usar seu config.json.
+        try:
+            return _read_raw(path), ""
+        except (OSError, ValueError) as exc:
+            return {}, f"Falha ao ler o config.json. Usando os padrões: {exc}"
+    except ValueError as exc:
+        return {}, f"O config.json tem um erro. Usando os padrões: {exc}"
 
 
 def load_config() -> AppConfig:
-    path = config_path()
-    if not path.exists():
-        save_default_config(path)
-        return AppConfig()
-
     defaults = asdict(AppConfig())
-    for key, value in _read_raw(path).items():
-        # Ignora chave desconhecida e valor de tipo errado (ex.: texto onde vai número).
-        if key in defaults and isinstance(value, type(defaults[key])):
+    raw, _ = _config_snapshot()
+    for key, value in raw.items():
+        if key in defaults and _valid_setting(key, value, defaults[key]):
             defaults[key] = value
     return AppConfig(**defaults)
 
 
 def config_error() -> str:
-    """Mensagem se o config.json existe mas não pôde ser lido; vazio se está tudo certo."""
-    path = config_path()
-    if not path.exists():
-        return ""
-    try:
-        with path.open("r", encoding="utf-8-sig") as file:
-            json.load(file)
-    except (OSError, ValueError) as exc:
-        return f"O config.json tem um erro e foi ignorado (usando o padrão): {exc}"
-    return ""
-
-
-def save_default_config(path: Path) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as file:
-            json.dump(asdict(AppConfig()), file, ensure_ascii=False, indent=2)
-            file.write("\n")
-    except OSError:
-        pass
+    """Mensagem sobre erros de leitura ou opções que voltaram ao valor padrão."""
+    raw, problem = _config_snapshot()
+    if problem:
+        return problem
+    defaults = asdict(AppConfig())
+    invalid = [key for key, default in defaults.items()
+               if key in raw and not _valid_setting(key, raw[key], default)]
+    return f"Opções inválidas no config.json. Usando os padrões para {', '.join(invalid)}." if invalid else ""
 
 
 def save_setting(key: str, value: Any) -> None:
     """Grava uma opção no config.json sem mexer nas outras."""
-    if config_error():
-        return  # não sobrescreve um arquivo que o usuário precisa corrigir
+    defaults = asdict(AppConfig())
+    if key not in defaults or not _valid_setting(key, value, defaults[key]):
+        raise ValueError(f"Valor inválido para a opção {key}.")
     path = config_path()
-    data = _read_raw(path)
-    data[key] = value
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8") as file:
-            json.dump(data, file, ensure_ascii=False, indent=2)
-            file.write("\n")
-    except OSError:
-        pass
-
-
-def save_output_dir(output_dir: str) -> None:
-    save_setting("output_dir", output_dir)
+    with _config_lock(path):
+        try:
+            data = _read_raw(path)
+        except FileNotFoundError:
+            data = defaults
+        data[key] = value
+        _write_config(path, data)

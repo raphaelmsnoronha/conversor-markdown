@@ -8,17 +8,17 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import shutil
+import subprocess
+import tempfile
+from threading import Event
 
 from PIL import Image, ImageOps
-import pytesseract
 
-from config import AppConfig, app_dir
+from config import AppConfig, app_dir, resource_path
+from converters.common import check_cancel
+from converters.processes import run_process
 
-
-def configure_tesseract(config: AppConfig) -> None:
-    command = _find_tesseract(config)
-    if command:
-        pytesseract.pytesseract.tesseract_cmd = str(command)
+_OCR_TIMEOUT_SECONDS = 120
 
 
 def tessdata_env(config: AppConfig) -> dict[str, str]:
@@ -26,31 +26,53 @@ def tessdata_env(config: AppConfig) -> dict[str, str]:
     return {"TESSDATA_PREFIX": str(tessdata_dir)} if tessdata_dir else {}
 
 
-def image_to_text(image: Image.Image | Path, config: AppConfig) -> str:
-    configure_tesseract(config)
-    os.environ.update(tessdata_env(config))
+def image_to_text(image: Image.Image | Path, config: AppConfig, *, cancel: Event | None = None) -> str:
+    check_cancel(cancel)
     if isinstance(image, Path):
-        image = Image.open(image)
+        with Image.open(image) as opened:
+            return image_to_text(opened, config, cancel=cancel)
     if config.deskew:
         image = deskew(image)
-    try:
-        text = _ocr(image, config, psm=3)
+    command = str(_find_tesseract(config) or "tesseract")
+    env = {**os.environ, **tessdata_env(config)}
+    check_cancel(cancel)
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "imagem.png"
+        if "A" in image.getbands() or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), rgba).convert("RGB")
+        elif image.mode not in ("1", "L", "RGB"):
+            image = image.convert("RGB")
+        image.save(source, dpi=image.info.get("dpi") or ())
+        text = _ocr(command, source, config.ocr_language, 3, env, cancel)
         if len(text.split()) < 200:  # página curta ou mal segmentada: confere com bloco único
-            alt = _ocr(image, config, psm=6)
+            alt = _ocr(command, source, config.ocr_language, 6, env, cancel)
             if len(alt.split()) > len(text.split()) * 1.3:
                 text = alt
         return text
-    except pytesseract.TesseractNotFoundError as exc:
+
+
+def _ocr(
+    command: str, source: Path, language: str, psm: int, env: dict[str, str], cancel: Event | None,
+) -> str:
+    args = [command, str(source), "stdout", "-l", language, "--oem", "1", "--psm", str(psm)]
+    try:
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+            code = run_process(args, env=env, stdout=output, stderr=errors,
+                               timeout=_OCR_TIMEOUT_SECONDS, cancel=cancel)
+            if code:
+                errors.seek(0)
+                detail = errors.read().decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"Falha no OCR com Tesseract (código {code}): {detail}")
+            output.seek(0)
+            return output.read().decode("utf-8", errors="replace")
+    except FileNotFoundError as exc:
         raise RuntimeError(
             "Tesseract não encontrado. Instale o Tesseract OCR no Windows ou configure "
             "'tesseract_cmd' no config.json."
         ) from exc
-    except pytesseract.TesseractError as exc:
-        raise RuntimeError(f"Falha no OCR com Tesseract: {exc}") from exc
-
-
-def _ocr(image: Image.Image, config: AppConfig, psm: int) -> str:
-    return pytesseract.image_to_string(image, lang=config.ocr_language, config=f"--oem 1 --psm {psm}")
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"O Tesseract passou do limite de {_OCR_TIMEOUT_SECONDS} segundos por tentativa.") from exc
 
 
 def deskew(image: Image.Image, limit: float = 6.0, step: float = 0.25) -> Image.Image:
@@ -106,10 +128,11 @@ def _resolve_tessdata_dir(config: AppConfig) -> Path | None:
         candidates.append(_resolve_app_relative_path(config.tessdata_dir))
     if os.environ.get("TESSDATA_PREFIX"):  # tessdata_best instalada no sistema
         candidates.append(Path(os.environ["TESSDATA_PREFIX"]))
-    candidates.append(app_dir() / "resources" / "tessdata")
+    candidates.extend((resource_path("resources", "tessdata"), app_dir() / "resources" / "tessdata"))
 
+    languages = [language for language in config.ocr_language.split("+") if not language.startswith("~")]
     for candidate in candidates:
-        if (candidate / "por.traineddata").exists():
+        if candidate.is_dir() and all((candidate / f"{language}.traineddata").is_file() for language in languages):
             return candidate
     return None
 

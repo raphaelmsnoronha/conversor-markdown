@@ -17,4 +17,4 @@ pyinstaller>=6.0.0
 pymupdf4llm>=0.2
 numpy>=1.26
 sv-ttk>=2.6.0
-markitdown>=0.1.0
+markitdown[pptx,outlook]>=0.1.0

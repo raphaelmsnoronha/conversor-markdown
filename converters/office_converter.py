@@ -8,43 +8,55 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from threading import Event
 
 from markdownify import markdownify as html_to_markdown
 
-from converters.common import ConversionResult
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+from converters.common import ConversionResult, check_cancel
+from converters.processes import run_process
 
 
 def _soffice() -> str:
+    if os.name == "nt":
+        console = shutil.which("soffice.com")
+        if console:
+            return console
     found = shutil.which("soffice")
     if found:
+        if os.name == "nt" and (console := Path(found).with_name("soffice.com")).is_file():
+            return str(console)
         return found
     for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
-        candidate = Path(base) / "LibreOffice" / "program" / "soffice.exe"
-        if base and candidate.exists():
-            return str(candidate)
+        if base:
+            directory = Path(base) / "LibreOffice" / "program"
+            for name in ("soffice.com", "soffice.exe"):
+                candidate = directory / name
+                if candidate.is_file():
+                    return str(candidate)
     raise RuntimeError(
         "Para .doc, .rtf e .odt é preciso o LibreOffice (winget install TheDocumentFoundation.LibreOffice)."
     )
 
 
-def convert_legacy_word(path: Path) -> ConversionResult:
+def convert_legacy_word(path: Path, *, cancel: Event | None = None) -> ConversionResult:
     """Converte .doc/.rtf/.odt para .docx com o LibreOffice e reaproveita o conversor de Word."""
     from converters.docx_converter import convert_docx
 
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        # Perfil próprio e fixo: funciona com o LibreOffice aberto e não recria o perfil a cada uso.
-        profile_dir = Path(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "MarkdownConverter", "libreoffice")
-        profile = profile_dir.as_uri()
-        subprocess.run(
-            [_soffice(), f"-env:UserInstallation={profile}", "--headless", "--convert-to", "docx",
-             "--outdir", tmp, str(path)],
-            check=True, capture_output=True, timeout=300, creationflags=_NO_WINDOW,
-        )
+    check_cancel(cancel)
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp, tempfile.TemporaryFile() as output:
+        profile = (Path(tmp) / "perfil").as_uri()
+        command = [_soffice(), f"-env:UserInstallation={profile}", "--headless", "--convert-to", "docx",
+                   "--outdir", tmp, str(path)]
+        try:
+            code = run_process(command, stdout=output, stderr=subprocess.STDOUT, timeout=300, cancel=cancel)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError("O LibreOffice passou do limite de 5 minutos e foi interrompido.") from exc
         converted = Path(tmp, f"{path.stem}.docx")
-        if not converted.exists():
-            raise RuntimeError(f"O LibreOffice não conseguiu abrir {path.name}.")
+        if code or not converted.is_file():
+            output.seek(0)
+            detail = output.read().decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"O LibreOffice não conseguiu abrir {path.name}. {detail}".rstrip())
+        check_cancel(cancel)
         result = convert_docx(converted)
     return ConversionResult(markdown=result.markdown, method="libreoffice-docx")
 

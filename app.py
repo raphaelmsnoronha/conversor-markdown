@@ -164,9 +164,10 @@ def main() -> int:
             return 0
         if args.sem_aviso:
             failures = 0
+            taken: set[Path] = set()
             for item in args.file:
                 try:
-                    print(f"Arquivo Markdown gerado: {convert_file(item, args.mode)}")
+                    print(f"Arquivo Markdown gerado: {convert_file(item, args.mode, taken=taken)}")
                 except Exception as exc:
                     failures += 1
                     logger.exception("Falha ao converter %s", item)

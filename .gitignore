@@ -5,6 +5,7 @@ build/
 __pycache__/
 *.pyc
 *.exe
+config.lock
 
 # Registros de uso (têm caminhos de arquivos do computador)
 logs/

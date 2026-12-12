@@ -4,8 +4,11 @@ from Foundation import NSData
 import Vision
 import objc
 
+from converters.common import check_cancel
 
-def image_to_text(image, config):
+
+def image_to_text(image, config, *, cancel=None):
+    check_cancel(cancel)
     with objc.autorelease_pool():
         buf = BytesIO()
         image.save(buf, format="PNG")
@@ -17,6 +20,7 @@ def image_to_text(image, config):
         request.setRecognitionLanguages_(["pt-BR", "en-US"])
         request.setUsesLanguageCorrection_(True)
         ok, error = handler.performRequests_error_([request], None)
+        check_cancel(cancel)
         if not ok:
             raise RuntimeError(f"OCR do macOS: {error}")
         lines = []

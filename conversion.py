@@ -10,7 +10,7 @@ from config import AppConfig, load_config
 from converters.common import ConversionResult, ProgressFn, check_cancel
 from file_detector import detect_file_type
 from logger import setup_logger
-from markdown_writer import build_output_path, write_markdown
+from markdown_writer import write_unique_markdown
 from postprocess import document_front_matter, estimate_tokens, front_matter, mask_data
 
 
@@ -61,7 +61,7 @@ def convert_text(
     elif file_type == "image":
         from converters.image_converter import convert_image
 
-        result = convert_image(source, config)
+        result = convert_image(source, config, cancel=cancel)
     elif file_type == "html":
         from converters.html_converter import convert_html
 
@@ -73,7 +73,7 @@ def convert_text(
     elif file_type == "word_legacy":
         from converters.office_converter import convert_legacy_word
 
-        result = convert_legacy_word(source)
+        result = convert_legacy_word(source, cancel=cancel)
     elif file_type == "markitdown":
         from converters.office_converter import convert_with_markitdown
 
@@ -92,10 +92,12 @@ def convert_text(
         body, masked = mask_data(body, config.mask_names)
     markdown = body
     if config.front_matter:
-        header = document_front_matter(source.name, result.method, result.used_ocr, result.pages,
+        origin = mask_data(source.name, config.mask_names)[0] if config.mask_data else source.name
+        header = document_front_matter(origin, result.method, result.used_ocr, result.pages,
                                        body, config.mask_data)
         markdown = f"{header}\n\n{body}"
 
+    check_cancel(cancel)
     logger.info("Conversão concluída: input=%s method=%s used_ocr=%s mascarados=%s",
                 source, result.method, result.used_ocr, masked)
     return Converted(source=source, markdown=markdown, body=body, method=result.method,
@@ -110,6 +112,8 @@ def save_markdown(
     overwrite: bool | None = None,
     config: AppConfig | None = None,
     taken: set[Path] | None = None,
+    *,
+    cancel: threading.Event | None = None,
 ) -> Path:
     """Grava o .md ao lado da origem ou na pasta de destino e devolve o caminho."""
     config = config or load_config()
@@ -117,10 +121,7 @@ def save_markdown(
         config = replace(config, output_dir=output_dir)
     if overwrite is not None:
         config = replace(config, overwrite=overwrite)
-    output_path = build_output_path(source, config, taken)
-    write_markdown(output_path, markdown)
-    if taken is not None:
-        taken.add(output_path)
+    output_path = write_unique_markdown(source, markdown, config, taken, cancel=cancel)
     setup_logger().info("Markdown gravado: %s", output_path)
     return output_path
 
@@ -136,21 +137,30 @@ def convert_file(
 ) -> Path:
     config = load_config()
     converted = convert_text(input_path, conversion_mode, config=config, progress=progress, cancel=cancel)
-    output_path = save_markdown(converted.source, converted.markdown, output_dir, config=config, taken=taken)
+    output_path = save_markdown(
+        converted.source, converted.markdown, output_dir, config=config, taken=taken, cancel=cancel,
+    )
     if config.open_after_conversion:
         os.startfile(output_path)  # type: ignore[attr-defined]
     return output_path
 
 
-def merge_documents(items: list[Converted], title: str, masked: bool) -> str:
+def merge_documents(
+    items: list[Converted], title: str, masked: bool, mask_names: dict[str, str] | None = None,
+) -> str:
     """Junta vários documentos em um só Markdown, com índice, na ordem recebida."""
     lines = []
     sections = []
+    if masked:
+        title = mask_data(title, mask_names)[0]
     for number, item in enumerate(items, 1):
-        label = f"Documento {number} — {item.source.name}"
-        lines.append(f"{number}. {item.source.name}")
+        name = mask_data(item.source.name, mask_names)[0] if masked else item.source.name
+        label = f"Documento {number} — {name}"
+        lines.append(f"{number}. {name}")
         body = item.body
         own_title = f"# {item.source.stem}"
+        if masked:
+            own_title = mask_data(own_title, mask_names)[0]
         if body.startswith(own_title + "\n") or body == own_title:
             body = body[len(own_title):].lstrip()
         sections.append(f"# {label}\n\n{body}")

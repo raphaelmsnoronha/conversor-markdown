@@ -8,16 +8,16 @@ import subprocess
 import threading
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tkinter import BooleanVar, Menu, StringVar, Tk, filedialog, messagebox, ttk
 
-from config import APP_ID, APP_NAME, config_error, load_config, resource_path, save_output_dir, save_setting
+from config import APP_ID, APP_NAME, config_error, load_config, resource_path, save_setting
 from conversion import Converted, convert_text, merge_documents, save_markdown
-from converters.common import ConversionCancelled
+from converters.common import ConversionCancelled, check_cancel
 from file_detector import DIALOG_FILETYPES, TYPE_LABELS, detect_file_type, is_supported
 from logger import setup_logger
-from markdown_writer import write_markdown
+from markdown_writer import validate_output_path, write_markdown
 from postprocess import estimate_tokens, format_tokens
 
 FOLDER_CONFIRM_LIMIT = 200
@@ -184,7 +184,7 @@ class MainWindow:
 
     def _toggle_theme(self) -> None:
         theme = "claro" if self.dark else "escuro"
-        save_setting("theme", theme)
+        self._persist_setting("theme", theme)
         self._apply_theme(theme)
         self.theme_button.configure(text="Tema claro" if self.dark else "Tema escuro")
 
@@ -308,9 +308,9 @@ class MainWindow:
             (0, 1, "Juntar tudo em um único .md", self.merge_var, None),
             (0, 2, "Abrir ao terminar", self.open_after_var, None),
             (1, 0, "Substituir o .md que já existir", self.overwrite_var,
-             lambda: save_setting("overwrite", self.overwrite_var.get())),
+             lambda: self._persist_setting("overwrite", self.overwrite_var.get())),
             (1, 1, "Tirar cabeçalho e rodapé repetidos (PDF)", self.clean_var,
-             lambda: save_setting("clean_headers_footers", self.clean_var.get())),
+             lambda: self._persist_setting("clean_headers_footers", self.clean_var.get())),
             (1, 2, "Mascarar CPF, CNPJ, e-mail e telefone", self.mask_var, self._mask_changed),
         )
         self.option_boxes = []
@@ -430,7 +430,7 @@ class MainWindow:
 
     @property
     def running(self) -> bool:
-        return self.worker is not None and self.worker.is_alive()
+        return self.worker is not None
 
     def _choose_files(self) -> None:
         if self.running:
@@ -571,15 +571,26 @@ class MainWindow:
 
     # ------------------------------------------------------------------ destino e opções
 
+    def _persist_setting(self, key: str, value: str | bool) -> bool:
+        try:
+            save_setting(key, value)
+        except (OSError, ValueError) as exc:
+            messagebox.showwarning(
+                "Falha ao salvar a configuração",
+                f"A alteração vale nesta janela. Falha ao atualizar o config.json:\n{exc}",
+            )
+            return False
+        return True
+
     def _destination_changed(self) -> None:
         if self.destination_mode.get() == "origem":
-            save_output_dir("")
-            self.status_var.set(
-                "Cada Markdown será salvo ao lado do arquivo original "
-                "(vale também para o atalho Ctrl+Alt+M e o botão direito)."
-            )
+            if self._persist_setting("output_dir", ""):
+                self.status_var.set(
+                    "Cada Markdown será salvo ao lado do arquivo original "
+                    "(vale também para o atalho Ctrl+Alt+M e o botão direito)."
+                )
         elif self.destination_dir:
-            save_output_dir(self.destination_dir)
+            self._persist_setting("output_dir", self.destination_dir)
         else:
             self._choose_destination()
 
@@ -592,10 +603,10 @@ class MainWindow:
             self.destination_dir = str(Path(selected))
             self.destination_var.set(self.destination_dir)
             self.destination_mode.set("pasta")
-            save_output_dir(self.destination_dir)
-            self.status_var.set(
-                "Destino salvo. Vale também para o atalho Ctrl+Alt+M e para o botão direito do Explorer."
-            )
+            if self._persist_setting("output_dir", self.destination_dir):
+                self.status_var.set(
+                    "Destino salvo. Vale também para o atalho Ctrl+Alt+M e para o botão direito do Explorer."
+                )
         elif not self.destination_dir:
             self.destination_mode.set("origem")
 
@@ -604,7 +615,7 @@ class MainWindow:
 
     def _mask_changed(self) -> None:
         enabled = self.mask_var.get()
-        save_setting("mask_data", enabled)
+        self._persist_setting("mask_data", enabled)
         if enabled:
             messagebox.showinfo(
                 "Mascarar dados: confira o resultado",
@@ -641,6 +652,11 @@ class MainWindow:
                 if not chosen:
                     return
                 merged_path = Path(chosen)
+            try:
+                validate_output_path(merged_path, (self.items[iid].path for iid in order))
+            except (OSError, RuntimeError, ValueError) as exc:
+                messagebox.showerror("Destino inválido", str(exc))
+                return
             targets = order
         else:
             merged_path = None
@@ -656,13 +672,18 @@ class MainWindow:
         for iid in targets:
             item = self.items[iid]
             item.status, item.error, item.note = "fila", "", ""
+            item.output, item.tokens = None, 0
             self._update_row(iid)
 
-        config = load_config()
+        config = replace(
+            load_config(), overwrite=self.overwrite_var.get(),
+            clean_headers_footers=self.clean_var.get(), mask_data=self.mask_var.get(),
+        )
         jobs = [(iid, self.items[iid].path) for iid in targets]
+        inputs = tuple(path for _, path in jobs)
         force_ocr = self.force_ocr_var.get()
         open_after = self.open_after_var.get()
-        self.cancel = threading.Event()
+        cancel = self.cancel = threading.Event()
         self.merged_tokens = 0
         self._set_running(True, len(jobs))
 
@@ -670,29 +691,32 @@ class MainWindow:
             self.events.put(action)
 
         def worker() -> None:
-            converted: list[Converted] = []
+            converted: list[tuple[str, Converted]] = []
             outputs: list[Path] = []
             taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
             errors = 0
             cancelled = False
             for number, (iid, path) in enumerate(jobs, 1):
-                if self.cancel.is_set():
+                if cancel.is_set():
                     cancelled = True
                     break
                 post(lambda i=iid, n=number, p=path: self._job_started(i, n, len(jobs), p))
                 try:
                     mode = "pdf_ocr" if force_ocr and path.suffix.lower() == ".pdf" else "auto"
                     result = convert_text(
-                        path, mode, config=config, cancel=self.cancel,
+                        path, mode, config=config, cancel=cancel,
                         progress=lambda message: post(lambda m=message: self._job_detail(m)),
                     )
-                    output = None
                     if merged_path is None:
-                        output = save_markdown(result.source, result.markdown, output_dir, config=config, taken=taken)
+                        output = save_markdown(
+                            result.source, result.markdown, output_dir, config=config,
+                            taken=taken, cancel=cancel,
+                        )
                         outputs.append(output)
+                        post(lambda i=iid, r=result, o=output: self._job_done(i, r, o))
                     else:
-                        converted.append(result)
-                    post(lambda i=iid, r=result, o=output: self._job_done(i, r, o))
+                        converted.append((iid, result))
+                        post(lambda i=iid: self._job_prepared(i))
                 except ConversionCancelled:
                     cancelled = True
                     post(lambda i=iid: self._job_failed(i, "", cancelled=True))
@@ -703,17 +727,24 @@ class MainWindow:
                     post(lambda i=iid, e=str(exc) or type(exc).__name__: self._job_failed(i, e))
                 post(lambda n=number: self.bar.configure(value=n))
 
-            if merged_path is not None and converted and not cancelled:
+            if merged_path is not None and len(converted) == len(jobs):
                 try:
-                    text = merge_documents(converted, merged_path.stem, config.mask_data)
-                    write_markdown(merged_path, text)
+                    check_cancel(cancel)
+                    text = merge_documents(
+                        [result for _, result in converted], merged_path.stem,
+                        config.mask_data, config.mask_names,
+                    )
+                    write_markdown(merged_path, text, inputs=inputs, cancel=cancel)
                     outputs.append(merged_path)
-                    post(lambda t=estimate_tokens(text): self._merge_done(jobs, merged_path, t))
+                    post(lambda t=estimate_tokens(text): self._merge_done(converted, merged_path, t))
+                except ConversionCancelled:
+                    cancelled = True
                 except Exception as exc:
-                    errors += 1
+                    errors = len(jobs)
                     self.logger.exception("Falha ao gravar o Markdown reunido %s", merged_path)
-                    post(lambda e=str(exc): messagebox.showerror("Falha ao gravar o arquivo reunido", e))
-            post(lambda: self._finish(outputs, errors, cancelled, open_after, merged_path is not None))
+                    for iid, _ in jobs:
+                        post(lambda i=iid, e=str(exc) or type(exc).__name__: self._job_failed(i, e))
+            post(lambda: self._finish(outputs, errors, cancelled, open_after, merged_path is not None, jobs))
 
         self.worker = threading.Thread(target=worker, daemon=True)
         self.worker.start()
@@ -730,7 +761,7 @@ class MainWindow:
         if self.running:
             elapsed = int(time.monotonic() - self.started_at)
             self.progress_var.set(f"{self.progress_text}  ·  {elapsed // 60:02d}:{elapsed % 60:02d}")
-        if not self.closing:
+        if not self.closing or self.running:
             self.window.after(80, self._pump_events)
 
     def _set_running(self, running: bool, total: int = 0) -> None:
@@ -762,7 +793,12 @@ class MainWindow:
             item.note = message
             self._update_row(self.current_iid)
 
-    def _job_done(self, iid: str, result: Converted, output: Path | None) -> None:
+    def _job_prepared(self, iid: str) -> None:
+        item = self.items[iid]
+        item.note = "Aguardando os demais documentos para gravar o reunido."
+        self._update_row(iid)
+
+    def _job_done(self, iid: str, result: Converted, output: Path) -> None:
         item = self.items.get(iid)
         if not item:
             return
@@ -776,8 +812,7 @@ class MainWindow:
         if result.masked:
             notes.append(f"{result.masked} dado(s) mascarado(s)")
         item.note = ", ".join(notes)
-        if output:
-            self.last_output = output
+        self.last_output = output
         self._update_row(iid)
 
     def _job_failed(self, iid: str, error: str, cancelled: bool = False) -> None:
@@ -787,15 +822,26 @@ class MainWindow:
         item.status, item.error, item.note = ("cancelado" if cancelled else "erro"), error, ""
         self._update_row(iid)
 
-    def _merge_done(self, jobs: list[tuple[str, Path]], merged_path: Path, tokens: int) -> None:
-        self.last_output = merged_path
+    def _merge_done(self, converted: list[tuple[str, Converted]], merged_path: Path, tokens: int) -> None:
         self.merged_tokens = tokens
-        for iid, _ in jobs:
-            item = self.items.get(iid)
-            if item and item.status == "pronto":
-                item.output = merged_path
+        for iid, result in converted:
+            self._job_done(iid, result, merged_path)
 
-    def _finish(self, outputs: list[Path], errors: int, cancelled: bool, open_after: bool, merged: bool) -> None:
+    def _finish(
+        self, outputs: list[Path], errors: int, cancelled: bool, open_after: bool,
+        merged: bool, jobs: list[tuple[str, Path]],
+    ) -> None:
+        if self.worker is not None:
+            self.worker.join()
+            self.worker = None
+        cancelled = cancelled or self.cancel.is_set()
+        for iid, _ in jobs:
+            if self.items[iid].status in ("fila", "convertendo"):
+                if cancelled:
+                    self._job_failed(iid, "", cancelled=True)
+                elif merged:
+                    self._job_failed(iid, "O reunido precisa de todos os documentos convertidos.")
+                    errors += 1
         self._set_running(False)
         elapsed = int(time.monotonic() - self.started_at)
         self.progress_var.set(f"Tempo: {elapsed // 60:02d}:{elapsed % 60:02d}")
@@ -819,6 +865,7 @@ class MainWindow:
         if not cancelled:
             self.bar.configure(value=self.bar.cget("maximum"))
         if self.closing:
+            self._close()
             return
         self.window.bell()
         if open_after and outputs and not cancelled:
@@ -918,33 +965,27 @@ class MainWindow:
     # ------------------------------------------------------------------ fechar
 
     def _on_close(self) -> None:
+        if self.closing:
+            return
         if self.running:
             if not messagebox.askyesno(
                 "Conversão em andamento",
                 "Há uma conversão em andamento.\n\nCancelar a conversão e fechar?",
             ):
                 return
-            self.cancel.set()
+            if not self.running:  # o lote pode terminar enquanto o diálogo está aberto
+                self._close()
+                return
             self.closing = True
+            self._cancel()
             self.status_var.set("Encerrando a conversão…")
-            self._wait_and_close(time.monotonic() + 10)
             return
         self._close()
 
-    def _wait_and_close(self, deadline: float) -> None:
-        # Espera a thread encerrar o OCRmyPDF, para ele não ficar rodando sozinho.
-        if self.running and time.monotonic() < deadline:
-            self.window.after(150, lambda: self._wait_and_close(deadline))
-        else:
-            self._close()
-
     def _close(self) -> None:
         self.closing = True
-        try:
-            if self.window.state() == "normal":
-                save_setting("window_geometry", self.window.geometry())
-        except Exception:
-            pass
+        if self.window.state() == "normal":
+            self._persist_setting("window_geometry", self.window.geometry())
         self.window.destroy()
 
 

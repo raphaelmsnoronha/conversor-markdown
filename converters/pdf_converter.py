@@ -15,19 +15,18 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import fitz
 from PIL import Image
 
 from config import AppConfig
-from converters.common import ConversionCancelled, ConversionResult, ProgressFn, check_cancel, report
+from converters.common import ConversionResult, ProgressFn, check_cancel, report
 from converters.ocr import image_to_text, tessdata_env
+from converters.processes import run_process
 from postprocess import clean_page_furniture, page_heading
 
-NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 logger = logging.getLogger("markdown_converter")
 
 
@@ -44,22 +43,6 @@ def _pages_needing_ocr(document: fitz.Document, config: AppConfig, force_ocr: bo
         if not text or (len(text) < config.min_pdf_text_chars and page.get_image_info()):
             result.append(index)
     return result
-
-
-def _kill_tree(proc: subprocess.Popen) -> None:
-    """Encerra o OCRmyPDF e os processos filhos (um por núcleo)."""
-    try:
-        if os.name == "nt":
-            subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                           capture_output=True, creationflags=NO_WINDOW, timeout=15)
-        else:
-            proc.kill()
-    except Exception:
-        proc.kill()
-    try:
-        proc.wait(timeout=10)
-    except Exception:
-        pass
 
 
 def _run_ocrmypdf(
@@ -79,34 +62,29 @@ def _run_ocrmypdf(
            "--force-ocr" if force_ocr else "--skip-text",
            "-q", str(source), str(target)]
     env = {**os.environ, **tessdata_env(config)}
-    limit = config.ocr_timeout_min * 60
-    started = time.monotonic()
     errors_path = target.with_suffix(".stderr.txt")
-    with errors_path.open("w", encoding="utf-8", errors="replace") as errors:
-        proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=errors,
-                                creationflags=NO_WINDOW)
-        while proc.poll() is None:
-            elapsed = time.monotonic() - started
-            if cancel is not None and cancel.is_set():
-                _kill_tree(proc)
-                raise ConversionCancelled("Conversão cancelada.")
-            if limit and elapsed > limit:
-                _kill_tree(proc)
-                raise RuntimeError(
-                    f"O OCR passou do limite de {config.ocr_timeout_min} minutos e foi interrompido. "
-                    "Aumente 'ocr_timeout_min' no config.json ou divida o PDF."
-                )
-            pages = f" de {page_count} página(s)" if page_count else ""
-            report(progress, f"OCR{pages}… {int(elapsed // 60):02d}:{int(elapsed % 60):02d}")
-            time.sleep(0.25)
-    if proc.returncode == 0 and target.exists():
+    pages = f" de {page_count} página(s)" if page_count else ""
+
+    def on_wait(elapsed: float) -> None:
+        report(progress, f"OCR{pages}… {int(elapsed // 60):02d}:{int(elapsed % 60):02d}")
+
+    try:
+        with errors_path.open("wb") as errors:
+            code = run_process(cmd, env=env, stderr=errors, timeout=config.ocr_timeout_min * 60,
+                               cancel=cancel, on_wait=on_wait)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(
+            f"O OCR passou do limite de {config.ocr_timeout_min} minutos e foi interrompido. "
+            "Aumente 'ocr_timeout_min' no config.json ou divida o PDF."
+        ) from exc
+    if code == 0 and target.exists():
         return True
     try:
         detail = errors_path.read_text(encoding="utf-8", errors="replace").strip()[-1500:]
     except OSError:
         detail = ""
     logger.warning("OCRmyPDF falhou (código %s) em %s; usando o OCR interno. Saída: %s",
-                   proc.returncode, source, detail)
+                   code, source, detail)
     return False
 
 
@@ -136,15 +114,24 @@ def _internal_ocr(
                 images[index] = image
     texts: dict[int, str] = {}
     total = len(images)
+    stop_ocr = threading.Event()
     pool = ThreadPoolExecutor(max_workers=_workers(config))
     try:
-        futures = {pool.submit(image_to_text, image, config): index for index, image in images.items()}
-        for done, future in enumerate(as_completed(futures), 1):
+        futures = {}
+        for index, image in images.items():
             check_cancel(cancel)
-            texts[futures[future]] = future.result().strip()
-            report(progress, f"OCR: página {done} de {total}")
+            futures[pool.submit(image_to_text, image, config, cancel=stop_ocr)] = index
+        pending = set(futures)
+        while pending:
+            check_cancel(cancel)
+            done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+            for future in done:
+                texts[futures[future]] = future.result().strip()
+                report(progress, f"OCR: página {len(texts)} de {total}")
+        check_cancel(cancel)
     finally:
-        pool.shutdown(wait=False, cancel_futures=True)
+        stop_ocr.set()
+        pool.shutdown(wait=True, cancel_futures=True)
     return texts
 
 
