@@ -3,8 +3,9 @@ setlocal
 chcp 65001 >nul
 set "APP_DIR=%~dp0"
 set "EXE=%APP_DIR%dist\MDNoronha.exe"
-set "SHORTCUT=%USERPROFILE%\Desktop\MD Noronha.lnk"
-set "OLD_SHORTCUT=%USERPROFILE%\Desktop\Conversor Markdown.lnk"
+for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')"`) do set "DESKTOP=%%D"
+set "SHORTCUT=%DESKTOP%\MD Noronha.lnk"
+set "OLD_SHORTCUT=%DESKTOP%\Conversor Markdown.lnk"
 
 if not exist "%EXE%" (
   echo Não encontrei o executável: %EXE%
