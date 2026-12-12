@@ -1,6 +1,8 @@
-# Conversor Universal para Markdown
+# MD Noronha
 
-Aplicativo Windows em Python para converter documentos do Office, PDFs, e-mails e imagens em Markdown. Ele pode funcionar por janela, por linha de comando ou em segundo plano com atalho global.
+Aplicativo Windows em Python que converte documentos do Office, PDFs (inclusive escaneados), e-mails, páginas e imagens em Markdown limpo, pronto para colar ou anexar em ferramentas de IA. Funciona por janela, pelo botão direito do Explorer, por atalho global ou por linha de comando.
+
+(Antes se chamava "Conversor Markdown"; o executável era `MarkdownConverter.exe`.)
 
 ## Formatos suportados
 
@@ -20,51 +22,75 @@ Na pasta do projeto:
 python -m pip install -r requirements.txt
 ```
 
-Para OCR, instale também o Tesseract OCR para Windows. Se o comando `tesseract` não ficar disponível automaticamente, preencha `tesseract_cmd` no `config.json`, por exemplo:
+Para OCR, instale também o Tesseract OCR para Windows (o `instalar_tesseract_ocr.bat` faz isso, junto com o OCRmyPDF e os idiomas). Se o comando `tesseract` não ficar disponível automaticamente, preencha `tesseract_cmd` no `config.json`, por exemplo:
 
 ```json
 "tesseract_cmd": "C:\\Program Files\\Tesseract-OCR\\tesseract.exe"
 ```
 
-Para OCR em português, instale o pacote de idioma `por` do Tesseract.
-
-## Uso manual
-
-Para abrir a janela:
+## A janela
 
 ```powershell
 python app.py
 ```
 
-Na janela, adicione ou arraste um ou mais arquivos, escolha o tipo de conversão e clique em `Converter`. Use `Escolher pasta` para definir um destino persistente ou `Pasta de origem` para voltar ao padrão, que salva cada Markdown ao lado do arquivo original.
+1. **Adicione** arquivos ou pastas inteiras: arraste para a lista, use os botões ou cole com Ctrl+V arquivos copiados no Explorer. Formatos não suportados são recusados na hora.
+2. Clique em **Converter**. Cada linha mostra a situação (Na fila, Convertendo, Pronto, Erro) e o tamanho aproximado em tokens. Há barra de andamento, tempo decorrido e botão **Cancelar**, que interrompe também um OCR em curso.
+3. Use **Copiar Markdown** para levar o texto direto à área de transferência (dos itens selecionados ou da lista toda) ou **Mostrar na pasta** para abrir o Explorer com o arquivo selecionado.
 
-Para converter por comando:
+Na lista: duplo clique abre o Markdown (ou mostra a mensagem de erro), Delete remove, Alt+↑/↓ muda a ordem e o botão direito traz as demais ações, entre elas "Converter de novo". Arquivos já convertidos não são reconvertidos ao clicar em Converter outra vez.
+
+Opções da janela:
+
+| Opção | O que faz |
+|---|---|
+| Salvar ao lado do arquivo original / nesta pasta | Define o destino. Fica salvo e vale também para o atalho e o botão direito. |
+| Forçar OCR nos PDFs | Refaz o OCR de todas as páginas dos PDFs, mesmo as que já têm texto. Os demais arquivos seguem no modo automático. |
+| Juntar tudo em um único .md | Gera um só arquivo, com índice, na ordem da lista. |
+| Abrir ao terminar | Abre o Markdown (ou a pasta, se forem vários). |
+| Substituir o .md que já existir | Desligado, cria `arquivo (1).md`, `arquivo (2).md`… |
+| Tirar cabeçalho e rodapé repetidos (PDF) | Veja "Limpeza para IA". |
+| Mascarar CPF, CNPJ, e-mail e telefone | Desligado por padrão. Veja "Mascarar dados". |
+
+O botão **Tema claro / Tema escuro** troca a aparência; no primeiro uso ela segue o Windows.
+
+## Limpeza para IA
+
+- **Cabeçalho YAML** no início de cada Markdown: arquivo de origem, data, método, se houve OCR, páginas, número do processo (padrão CNJ, quando aparece no texto) e tamanho aproximado em tokens. Desligue com `"front_matter": false`.
+- **Marcador de página compacto:** `[p. 12]` no lugar de `## Página 12`. Desligue com `"compact_page_marks": false`.
+- **Cabeçalho e rodapé repetidos de PDF:** em PDFs com 4 páginas ou mais, as linhas que se repetem em pelo menos 60% das páginas, entre as 3 primeiras ou 3 últimas de cada uma (nome do tribunal, carimbo de assinatura eletrônica, paginação), são removidas **a partir da segunda ocorrência**; a primeira fica, então nada de informação se perde. Paginação pura ("Num. 123 - Pág. 4", "Página 3 de 20") sai sempre. O que foi removido fica registrado em `logs/app.log`. Desligue na janela ou com `"clean_headers_footers": false`.
+- **Estimativa de tokens:** cerca de 3,5 caracteres por token. É aproximação para saber a ordem de grandeza, não a contagem exata de nenhum modelo.
+
+### Mascarar dados (opcional)
+
+Com a opção ligada, o programa troca por `[CPF]`, `[CNPJ]`, `[E-MAIL]` e `[TELEFONE]` os dados escritos com a pontuação usual, e troca os nomes que você listar no `config.json`:
+
+```json
+"mask_data": true,
+"mask_names": { "Fulano de Tal": "AUTOR", "Empresa Exemplo Ltda": "RÉ" }
+```
+
+Limites: o programa **não** descobre nomes sozinho e não mascara RG, endereço, conta bancária nem CPF/CNPJ sem pontos. Leia o resultado antes de enviar: a opção reduz a exposição, não garante o sigilo.
+
+## Linha de comando
 
 ```powershell
 python app.py "C:\caminho\arquivo.pdf"
-```
-
-Também é possível escolher o modo:
-
-```powershell
 python app.py "C:\caminho\arquivo.pdf" --mode pdf_ocr
+python app.py a.pdf b.docx --sem-aviso
 ```
 
-O `.md` será salvo na mesma pasta do arquivo original. Se já existir um arquivo com o mesmo nome, será criado `arquivo (1).md`, `arquivo (2).md` e assim por diante, salvo se `overwrite` estiver como `true`.
-Ao escolher outra pasta na janela, o destino fica salvo em `config.json` e também é usado pelo atalho global e pelo menu de contexto. Deixe `output_dir` vazio para salvar junto da origem.
+O `.md` é salvo na pasta do arquivo original (ou em `output_dir`). O início, o sucesso e os erros aparecem como notificação do Windows; use `--sem-aviso` em scripts.
 
-## Uso em segundo plano
+## Segundo plano, atalho e bandeja
 
 ```powershell
 python app.py --background
 ```
 
-Com o aplicativo aberto, selecione um arquivo no Windows Explorer e pressione o atalho configurado em `config.json`.
-O app também mostra um ícone na bandeja do sistema com as opções `Converter seleção` e `Sair`.
-Se não conseguir detectar a seleção do Explorer, ele abre uma janela para escolher o arquivo manualmente.
-O atalho padrão é `Ctrl+Alt+M`, deixando `Ctrl+Alt+P` livre para outro app.
+Selecione um ou mais arquivos no Windows Explorer e aperte o atalho (padrão `Ctrl+Alt+M`). O programa avisa quando começa e quando termina. Se o foco não estiver no Explorer, abre uma janela para escolher os arquivos. O ícone na bandeja tem `Abrir janela`, `Converter seleção do Explorer`, `Mostrar o último Markdown na pasta` e `Sair`.
 
-Configuração padrão:
+## config.json
 
 ```json
 {
@@ -74,12 +100,25 @@ Configuração padrão:
   "overwrite": false,
   "open_after_conversion": false,
   "ocr_language": "por+eng",
-  "tesseract_cmd": "C:\\Program Files\\PDF24\\tesseract\\tesseract.exe",
-  "tessdata_dir": "C:\\caminho\\para\\tessdata",
+  "tesseract_cmd": "",
+  "tessdata_dir": "",
   "min_pdf_text_chars": 40,
-  "pdf_render_dpi": 220
+  "pdf_render_dpi": 300,
+  "deskew": true,
+  "use_ocrmypdf": true,
+  "ocr_workers": 0,
+  "ocr_timeout_min": 180,
+  "front_matter": true,
+  "compact_page_marks": true,
+  "clean_headers_footers": true,
+  "mask_data": false,
+  "mask_names": {},
+  "theme": "auto",
+  "window_geometry": ""
 }
 ```
+
+`ocr_timeout_min` é o limite do OCRmyPDF por arquivo (0 = sem limite). `theme` aceita `auto`, `claro` ou `escuro`. Se o arquivo tiver um erro de digitação, o programa avisa na janela e usa os valores padrão, sem sobrescrever o seu arquivo.
 
 ## Logs
 
@@ -100,12 +139,12 @@ Execute:
 O executável será criado em:
 
 ```text
-dist\MarkdownConverter.exe
+dist\MDNoronha.exe
 ```
 
 ## Menu de contexto do Windows
 
-Para adicionar `Converter para Markdown` ao clique direito dos arquivos suportados:
+Para adicionar `Converter com MD Noronha` ao clique direito dos arquivos suportados (e tirar a entrada do nome antigo):
 
 ```powershell
 .\install_context_menu.bat
@@ -135,6 +174,14 @@ Para remover:
 - Novas opções no `config.json`: `deskew`, `use_ocrmypdf`, `ocr_workers` (0 = automático), `pdf_render_dpi` (300).
 
 Teste com os mesmos arquivos (versão 1 × 2): PDF escaneado torto de 8 páginas, 314 × 674 palavras; PDF com tabela, texto solto × tabela Markdown.
+
+## Versão 3 (12/12/2026)
+
+- **Nome novo:** MD Noronha (`dist\MDNoronha.exe`). Depois de recompilar, rode `install_context_menu.bat` e `criar_atalho_area_de_trabalho.bat` para atualizar o botão direito e o atalho.
+- **Janela nova:** lista com situação e tokens por arquivo, pastas inteiras, andamento com Cancelar, Copiar Markdown, juntar tudo em um só arquivo, tema claro/escuro.
+- **Retorno em todo lugar:** botão direito e atalho avisam início, sucesso e erro; o atalho aceita vários arquivos selecionados.
+- **Limpeza para IA:** cabeçalho YAML, `[p. N]`, remoção de cabeçalho/rodapé repetido e opção de mascarar dados.
+- **OCR:** limite de tempo e cancelamento do OCRmyPDF; o motivo de uma falha dele vai para o log.
 
 ## Licença
 

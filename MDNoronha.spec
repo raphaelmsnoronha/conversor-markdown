@@ -4,8 +4,9 @@ from PyInstaller.utils.hooks import collect_all
 
 datas = [('config.json', '.'), ('resources\\icon.ico', 'resources')]
 binaries = []
-hiddenimports = ['pptx', 'olefile']
+hiddenimports = ['pptx', 'olefile', 'sv_ttk', 'plyer.platforms.win.notification']
 datas += collect_data_files('tkinterdnd2')
+datas += collect_data_files('sv_ttk')
 tmp_ret = collect_all('pymupdf4llm')
 datas += tmp_ret[0]; binaries += tmp_ret[1]; hiddenimports += tmp_ret[2]
 tmp_ret = collect_all('pymupdf')
@@ -40,7 +41,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='MarkdownConverter',
+    name='MDNoronha',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -60,5 +61,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='MarkdownConverter',
+    name='MDNoronha',
 )

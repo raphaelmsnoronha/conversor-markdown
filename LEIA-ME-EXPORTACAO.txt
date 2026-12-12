@@ -1,25 +1,26 @@
-Conversor Markdown - pacote exportavel
+MD Noronha - pacote exportável
 
 Como usar em outro computador:
 
 1. Extraia o ZIP para uma pasta fixa.
-2. Abra dist\MarkdownConverter.exe.
-3. Para criar atalho na area de trabalho, execute criar_atalho_area_de_trabalho.bat.
-4. Para adicionar "Converter para Markdown" ao clique direito, execute install_context_menu.bat.
+2. Abra dist\MDNoronha.exe.
+3. Para criar o atalho "MD Noronha" na área de trabalho, execute criar_atalho_area_de_trabalho.bat.
+4. Para adicionar "Converter com MD Noronha" ao clique direito, execute install_context_menu.bat.
 
 OCR de imagens e PDFs escaneados:
 
 - O pacote inclui os idiomas por+eng em dist\resources\tessdata.
-- Para OCR funcionar, o outro computador precisa ter Tesseract OCR instalado.
+- Para o OCR funcionar, o outro computador precisa ter o Tesseract OCR instalado.
 - Se precisar, execute instalar_tesseract_ocr.bat.
 
-Atalho global do app:
+Atalho global do app (com o programa aberto em segundo plano):
 
 - Ctrl+Alt+M
 
 Formatos principais:
 
-- Word: .docx
+- Word: .docx, .doc, .rtf, .odt (os três últimos precisam do LibreOffice)
+- PowerPoint, EPUB e e-mails: .pptx, .epub, .eml, .msg
 - Excel e planilhas: .xlsx, .xlsm, .xltx, .xltm, .xls, .csv, .tsv
 - PDF: .pdf
 - Imagens: .png, .jpg, .jpeg, .webp, .tif, .tiff, .bmp, .gif
