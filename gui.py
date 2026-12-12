@@ -24,7 +24,7 @@ MODE_LABELS = {
 
 
 SUPPORTED_FILETYPES = [
-    ("Arquivos suportados", "*.docx *.pdf *.xlsx *.xlsm *.xltx *.xltm *.xls *.csv *.tsv *.html *.htm *.xhtml *.mhtml *.mht *.png *.jpg *.jpeg *.webp *.tif *.tiff *.bmp *.gif"),
+    ("Arquivos suportados", "*.docx *.doc *.rtf *.odt *.pptx *.epub *.msg *.eml *.pdf *.xlsx *.xlsm *.xltx *.xltm *.xls *.csv *.tsv *.html *.htm *.xhtml *.mhtml *.mht *.png *.jpg *.jpeg *.webp *.tif *.tiff *.bmp *.gif"),
     ("Excel e planilhas", "*.xlsx *.xlsm *.xltx *.xltm *.xls *.csv *.tsv"),
     ("HTML e similares", "*.html *.htm *.xhtml *.mhtml *.mht"),
     ("Todos os arquivos", "*.*"),

@@ -58,6 +58,18 @@ def convert_file(
         from converters.excel_converter import convert_excel
 
         result = convert_excel(source)
+    elif file_type == "word_legacy":
+        from converters.office_converter import convert_legacy_word
+
+        result = convert_legacy_word(source)
+    elif file_type == "markitdown":
+        from converters.office_converter import convert_with_markitdown
+
+        result = convert_with_markitdown(source)
+    elif file_type == "email":
+        from converters.office_converter import convert_eml
+
+        result = convert_eml(source)
     else:
         raise ValueError(f"Formato não suportado: {source.suffix}")
 
@@ -85,9 +97,9 @@ def _resolve_conversion_mode(source: Path, conversion_mode: str) -> str:
     if conversion_mode == "auto":
         return detected
     if conversion_mode == "docx":
-        if source.suffix.lower() != ".docx":
-            raise ValueError("O modo Word aceita apenas arquivos .docx.")
-        return "docx"
+        if detected not in {"docx", "word_legacy"}:
+            raise ValueError("O modo Word aceita apenas .docx, .doc, .rtf ou .odt.")
+        return detected
     if conversion_mode in {"pdf", "pdf_ocr"}:
         if source.suffix.lower() != ".pdf":
             raise ValueError("O modo PDF aceita apenas arquivos .pdf.")

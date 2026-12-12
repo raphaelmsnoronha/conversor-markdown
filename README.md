@@ -1,10 +1,12 @@
 # Conversor Universal para Markdown
 
-Aplicativo Windows em Python para converter arquivos `.docx`, `.pdf` e imagens em Markdown. Ele pode funcionar por janela, por linha de comando ou em segundo plano com atalho global.
+Aplicativo Windows em Python para converter documentos do Office, PDFs, e-mails e imagens em Markdown. Ele pode funcionar por janela, por linha de comando ou em segundo plano com atalho global.
 
 ## Formatos suportados
 
-- Word: `.docx`
+- Word: `.docx`; também `.doc`, `.rtf` e `.odt` (precisa do LibreOffice instalado)
+- PowerPoint: `.pptx` · Livros: `.epub` (via [MarkItDown](https://github.com/microsoft/markitdown))
+- E-mails: `.eml` e Outlook `.msg`
 - Excel e planilhas: `.xlsx`, `.xlsm`, `.xltx`, `.xltm`, `.xls`, `.csv`, `.tsv`
 - PDF: `.pdf`
 - HTML e páginas salvas: `.html`, `.htm`, `.xhtml`, `.mhtml`, `.mht`
