@@ -113,7 +113,7 @@ def install_requirements() -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        prog="MDNoronha",
+        prog="NoronhaMarkdown",
         description=f"{APP_NAME}: converte Word, PDF, planilhas, e-mails, páginas e imagens em Markdown.",
     )
     parser.add_argument("file", nargs="*", help="Arquivo(s) para converter direto, sem abrir a janela.")

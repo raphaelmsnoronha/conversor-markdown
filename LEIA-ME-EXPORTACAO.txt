@@ -1,11 +1,11 @@
-MD Noronha - pacote exportável
+Noronha Markdown - pacote exportável
 
 Como usar em outro computador:
 
 1. Extraia o ZIP para uma pasta fixa.
-2. Abra dist\MDNoronha.exe.
-3. Para criar o atalho "MD Noronha" na área de trabalho, execute criar_atalho_area_de_trabalho.bat.
-4. Para adicionar "Converter com MD Noronha" ao clique direito, execute install_context_menu.bat.
+2. Abra dist\NoronhaMarkdown.exe.
+3. Para criar o atalho "Noronha Markdown" na área de trabalho, execute criar_atalho_area_de_trabalho.bat.
+4. Para adicionar "Converter com Noronha Markdown" ao clique direito, execute install_context_menu.bat.
 
 OCR de imagens e PDFs escaneados:
 

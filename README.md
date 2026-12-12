@@ -1,8 +1,8 @@
-# MD Noronha
+# Noronha Markdown
 
 Aplicativo Windows em Python que converte documentos do Office, PDFs (inclusive escaneados), e-mails, páginas e imagens em Markdown limpo, pronto para colar ou anexar em ferramentas de IA. Funciona por janela, pelo botão direito do Explorer, por atalho global ou por linha de comando.
 
-(Antes se chamava "Conversor Markdown"; o executável era `MarkdownConverter.exe`.)
+(Antes se chamava "Conversor Markdown" e depois "MD Noronha"; os executáveis eram `MarkdownConverter.exe` e `MDNoronha.exe`.)
 
 ## Formatos suportados
 
@@ -139,12 +139,12 @@ Execute:
 O executável será criado em:
 
 ```text
-dist\MDNoronha.exe
+dist\NoronhaMarkdown.exe
 ```
 
 ## Menu de contexto do Windows
 
-Para adicionar `Converter com MD Noronha` ao clique direito dos arquivos suportados (e tirar a entrada do nome antigo):
+Para adicionar `Converter com Noronha Markdown` ao clique direito dos arquivos suportados (e tirar a entrada do nome antigo):
 
 ```powershell
 .\install_context_menu.bat
@@ -177,7 +177,7 @@ Teste com os mesmos arquivos (versão 1 × 2): PDF escaneado torto de 8 páginas
 
 ## Versão 3 (12/12/2026)
 
-- **Nome novo:** MD Noronha (`dist\MDNoronha.exe`). Depois de recompilar, rode `install_context_menu.bat` e `criar_atalho_area_de_trabalho.bat` para atualizar o botão direito e o atalho.
+- **Nome novo:** Noronha Markdown (`dist\NoronhaMarkdown.exe`). Depois de recompilar, rode `install_context_menu.bat` e `criar_atalho_area_de_trabalho.bat` para atualizar o botão direito e o atalho.
 - **Janela nova:** lista com situação e tokens por arquivo, pastas inteiras, andamento com Cancelar, Copiar Markdown, juntar tudo em um só arquivo, tema claro/escuro.
 - **Retorno em todo lugar:** botão direito e atalho avisam início, sucesso e erro; o atalho aceita vários arquivos selecionados.
 - **Limpeza para IA:** cabeçalho YAML, `[p. N]`, remoção de cabeçalho/rodapé repetido e opção de mascarar dados.

@@ -113,7 +113,7 @@ def _ask_files_manually() -> list[Path]:
     root.attributes("-topmost", True)
     try:
         selected = filedialog.askopenfilenames(
-            title="MD Noronha — selecione os arquivos para converter",
+            title="Noronha Markdown — selecione os arquivos para converter",
             filetypes=DIALOG_FILETYPES,
         )
         return [Path(item) for item in selected if Path(item).is_file()]

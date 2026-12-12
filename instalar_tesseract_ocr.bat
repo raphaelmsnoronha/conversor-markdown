@@ -1,6 +1,6 @@
 @echo off
 setlocal
-rem Instala o que o MD Noronha usa para OCR de qualidade:
+rem Instala o que o Noronha Markdown usa para OCR de qualidade:
 rem Tesseract, Ghostscript, OCRmyPDF, pymupdf4llm e os idiomas tessdata_best (por, eng, osd).
 
 where winget >nul 2>nul
@@ -25,5 +25,5 @@ for %%L in (por eng osd) do (
 if not defined TESSDATA_PREFIX setx TESSDATA_PREFIX "%TD%" >nul
 
 echo.
-echo Pronto. Feche e abra o MD Noronha para usar o OCR novo.
+echo Pronto. Feche e abra o Noronha Markdown para usar o OCR novo.
 endlocal

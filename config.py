@@ -11,8 +11,8 @@ from typing import Any
 
 from atomic_files import staged_text
 
-APP_NAME = "MD Noronha"
-APP_ID = "Noronha.MDNoronha"
+APP_NAME = "Noronha Markdown"
+APP_ID = "Noronha.NoronhaMarkdown"
 
 
 @dataclass(frozen=True)
