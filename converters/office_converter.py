@@ -57,8 +57,8 @@ def convert_legacy_word(path: Path, *, cancel: Event | None = None) -> Conversio
             detail = output.read().decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"O LibreOffice não conseguiu abrir {path.name}. {detail}".rstrip())
         check_cancel(cancel)
-        result = convert_docx(converted)
-    return ConversionResult(markdown=result.markdown, method="libreoffice-docx")
+        result = convert_docx(converted, cancel=cancel)
+    return ConversionResult(markdown=result.markdown, method="libreoffice-docx", warnings=result.warnings)
 
 
 def convert_with_markitdown(path: Path) -> ConversionResult:

@@ -811,6 +811,7 @@ class MainWindow:
             notes.append(f"{result.pages} pág.")
         if result.masked:
             notes.append(f"{result.masked} dado(s) mascarado(s)")
+        notes.extend(result.warnings)
         item.note = ", ".join(notes)
         self.last_output = output
         self._update_row(iid)

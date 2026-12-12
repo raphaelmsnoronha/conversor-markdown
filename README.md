@@ -105,7 +105,13 @@ Selecione um ou mais arquivos no Windows Explorer e aperte o atalho (padrão `Ct
   "min_pdf_text_chars": 40,
   "pdf_render_dpi": 300,
   "deskew": true,
-  "use_ocrmypdf": true,
+  "use_ocrmypdf": false,
+  "pdf_layout": "off",
+  "ocr_osd": true,
+  "ocr_osd_min_conf": 3.0,
+  "ocr_preprocess": true,
+  "ocr_legal_fix": true,
+  "image_page_coverage": 0.5,
   "ocr_workers": 0,
   "ocr_timeout_min": 180,
   "front_matter": true,
@@ -118,7 +124,9 @@ Selecione um ou mais arquivos no Windows Explorer e aperte o atalho (padrão `Ct
 }
 ```
 
-`ocr_timeout_min` é o limite do OCRmyPDF por arquivo (0 = sem limite). `theme` aceita `auto`, `claro` ou `escuro`. Se o arquivo tiver um erro de digitação, o programa avisa na janela e usa os valores padrão, sem sobrescrever o seu arquivo.
+`ocr_timeout_min` limita o tempo total de OCR por PDF (0 = sem limite). O padrão de `pdf_layout` é `off`, que usa o motor legado de extração. `auto` e `on` usam o motor de layout quando disponível e verificam o texto para recuperar páginas com divergência. `image_page_coverage` é a fração da página coberta por uma imagem que aciona a triagem de páginas mistas. `ocr_osd` detecta páginas giradas com confiança mínima definida em `ocr_osd_min_conf`. `ocr_preprocess` normaliza fundos com sombras e `ocr_legal_fix` corrige confusões de OCR envolvendo `º`, `ª` e `§`.
+
+`theme` aceita `auto`, `claro` ou `escuro`. Se o arquivo tiver um erro de digitação, o programa avisa na janela e usa os valores padrão, sem sobrescrever o seu arquivo.
 
 ## Logs
 
@@ -166,7 +174,7 @@ Para remover:
 
 ## Versão 2 (12/12/2026)
 
-- **PDF escaneado:** OCR pelo [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF), que endireita e gira a página e usa todos os núcleos. Sem ele, o OCR interno também endireita a página e processa várias páginas em paralelo.
+- **PDF escaneado:** o OCR interno gira e endireita as páginas e processa várias em paralelo. Com `use_ocrmypdf: true`, o app tenta primeiro o [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) e usa o OCR interno se a execução falhar ou deixar páginas com pouco texto.
 - **PDF digital:** [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm), que mantém títulos, listas e **tabelas** em Markdown.
 - **Idiomas:** usa a [tessdata_best](https://github.com/tesseract-ocr/tessdata_best) do sistema (`TESSDATA_PREFIX`). O `instalar_tesseract_ocr.bat` instala Tesseract, OCRmyPDF e os idiomas.
 - **Word:** avisos de estilo do mammoth não vão mais para o Markdown.

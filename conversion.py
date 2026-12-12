@@ -7,7 +7,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from config import AppConfig, load_config
-from converters.common import ConversionResult, ProgressFn, check_cancel
+from converters.common import ConversionCancelled, ConversionResult, ProgressFn, check_cancel
+from errors import friendly_error
 from file_detector import detect_file_type
 from logger import setup_logger
 from markdown_writer import write_unique_markdown
@@ -24,6 +25,7 @@ class Converted:
     pages: int
     tokens: int
     masked: int  # quantos dados foram mascarados
+    warnings: tuple[str, ...] = ()
 
 
 def convert_text(
@@ -39,51 +41,30 @@ def convert_text(
     logger = setup_logger()
 
     source = Path(input_path).expanduser().resolve()
-    if not source.exists():
-        raise FileNotFoundError(f"Arquivo não encontrado: {source}")
-    if not source.is_file():
-        raise ValueError(f"O caminho não é um arquivo: {source}")
-
-    file_type = _resolve_conversion_mode(source, conversion_mode)
-    logger.info("Iniciando conversão: input=%s type=%s requested_mode=%s", source, file_type, conversion_mode)
     check_cancel(cancel)
+    try:
+        if not source.exists():
+            raise FileNotFoundError(f"Arquivo não encontrado: {source.name}")
+        if not source.is_file():
+            raise ValueError(f"O caminho não é um arquivo: {source.name}")
 
-    result: ConversionResult
-    if file_type == "docx":
-        from converters.docx_converter import convert_docx
-
-        result = convert_docx(source)
-    elif file_type == "pdf":
-        from converters.pdf_converter import convert_pdf
-
-        result = convert_pdf(source, config, force_ocr=conversion_mode == "pdf_ocr",
-                             progress=progress, cancel=cancel)
-    elif file_type == "image":
-        from converters.image_converter import convert_image
-
-        result = convert_image(source, config, cancel=cancel)
-    elif file_type == "html":
-        from converters.html_converter import convert_html
-
-        result = convert_html(source)
-    elif file_type == "excel":
-        from converters.excel_converter import convert_excel
-
-        result = convert_excel(source)
-    elif file_type == "word_legacy":
-        from converters.office_converter import convert_legacy_word
-
-        result = convert_legacy_word(source, cancel=cancel)
-    elif file_type == "markitdown":
-        from converters.office_converter import convert_with_markitdown
-
-        result = convert_with_markitdown(source)
-    elif file_type == "email":
-        from converters.office_converter import convert_eml
-
-        result = convert_eml(source)
-    else:
-        raise ValueError(f"Formato não suportado: {source.suffix or source.name}")
+        file_type = _resolve_conversion_mode(source, conversion_mode)
+        if source.stat().st_size == 0:
+            raise ValueError("O arquivo está vazio (0 bytes).")
+        with source.open("rb") as file:
+            head = file.read(1024)
+        if file_type == "pdf" and b"%PDF-" not in head:
+            raise ValueError("O arquivo tem extensão .pdf, mas não é um PDF válido.")
+        logger.info("Iniciando conversão: input=%s type=%s requested_mode=%s", source, file_type, conversion_mode)
+        result = _convert_source(source, file_type, conversion_mode, config, progress, cancel)
+    except ConversionCancelled:
+        raise
+    except Exception as exc:
+        logger.exception("Falha ao converter %s", source)
+        translated = friendly_error(exc, source)
+        if translated is exc:
+            raise
+        raise translated from exc
     check_cancel(cancel)
 
     body = result.markdown.strip()
@@ -94,7 +75,7 @@ def convert_text(
     if config.front_matter:
         origin = mask_data(source.name, config.mask_names)[0] if config.mask_data else source.name
         header = document_front_matter(origin, result.method, result.used_ocr, result.pages,
-                                       body, config.mask_data)
+                                       body, config.mask_data, result.warnings)
         markdown = f"{header}\n\n{body}"
 
     check_cancel(cancel)
@@ -102,7 +83,47 @@ def convert_text(
                 source, result.method, result.used_ocr, masked)
     return Converted(source=source, markdown=markdown, body=body, method=result.method,
                      used_ocr=result.used_ocr, pages=result.pages,
-                     tokens=estimate_tokens(markdown), masked=masked)
+                     tokens=estimate_tokens(markdown), masked=masked, warnings=result.warnings)
+
+
+def _convert_source(
+    source: Path, file_type: str, conversion_mode: str, config: AppConfig,
+    progress: ProgressFn | None, cancel: threading.Event | None,
+) -> ConversionResult:
+    if file_type == "docx":
+        from converters.docx_converter import convert_docx
+
+        return convert_docx(source, cancel=cancel)
+    if file_type == "pdf":
+        from converters.pdf_converter import convert_pdf
+
+        return convert_pdf(source, config, force_ocr=conversion_mode == "pdf_ocr",
+                           progress=progress, cancel=cancel)
+    if file_type == "image":
+        from converters.image_converter import convert_image
+
+        return convert_image(source, config, cancel=cancel)
+    if file_type == "html":
+        from converters.html_converter import convert_html
+
+        return convert_html(source)
+    if file_type == "excel":
+        from converters.excel_converter import convert_excel
+
+        return convert_excel(source, cancel=cancel)
+    if file_type == "word_legacy":
+        from converters.office_converter import convert_legacy_word
+
+        return convert_legacy_word(source, cancel=cancel)
+    if file_type == "markitdown":
+        from converters.office_converter import convert_with_markitdown
+
+        return convert_with_markitdown(source)
+    if file_type == "email":
+        from converters.office_converter import convert_eml
+
+        return convert_eml(source)
+    raise ValueError(f"Formato não suportado: {source.suffix or source.name}")
 
 
 def save_markdown(
@@ -174,6 +195,7 @@ def merge_documents(
             "ocr": any(item.used_ocr for item in items),
             "tokens_aprox": estimate_tokens(content),
             "dados_mascarados": True if masked else None,
+            "avisos": "; ".join(dict.fromkeys(warning for item in items for warning in item.warnings)),
         }
     )
     return f"{header}\n\n{content}"

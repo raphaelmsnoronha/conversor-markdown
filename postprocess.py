@@ -10,18 +10,20 @@ CNJ_PATTERN = re.compile(r"(?<![0-9])[0-9]{7}-[0-9]{2}\.[0-9]{4}\.[0-9]\.[0-9]{2
 _PAGINATION = re.compile(r"p(?:[áa]g(?:ina)?\.?|\.)\s*[0-9]+(?:\s*(?:de|/)\s*[0-9]+)?", re.IGNORECASE)
 _PJE_ID = re.compile(r"num\.\s*[0-9]+", re.IGNORECASE)
 _PJE_PAGINATION = re.compile(
-    r"\s*[-–—]\s*p[áa]g\.\s*[0-9]+(?=[*_]*\s*$)", re.IGNORECASE,
+    r"\s*[-–—]\s*p[áa]g\.\s*[0-9]+(?=[*_]*\s*$|\s+assinado eletronicamente por\b)",
+    re.IGNORECASE,
 )
 _FURNITURE = re.compile(
     r"^(?:tribunal (?:de justiça|regional|superior)|supremo tribunal federal|poder judiciário|"
     r"justiça (?:federal|do trabalho|eleitoral)|processo judicial eletrônico|"
     r"assinado eletronicamente por[\s:]|documento assinado digitalmente[\s.]|"
+    r"num\.\s*[0-9]+(?:\s+assinado eletronicamente por[\s:]|\s*$)|"
     r"https?://pje[.\w-]*/\S+$)",
     re.IGNORECASE,
 )
 
 _EDGE_LINES = 3  # quantas linhas do topo e do fim de cada página são examinadas
-_MIN_PAGES = 4  # abaixo disso não dá para dizer o que é repetição
+_MIN_PAGES = 3  # em três páginas, exigimos repetição em todas
 _MIN_SHARE = 0.6  # a linha precisa aparecer em 60% das páginas
 
 
@@ -59,7 +61,7 @@ def _plain(line: str) -> str:
 def _edge_indexes(lines: list[str]) -> list[tuple[str, int]]:
     """Linhas do topo e do fim da página; em página curta a borda encolhe (ou some)."""
     filled = [index for index, line in enumerate(lines) if line.strip()]
-    size = min(_EDGE_LINES, len(filled) // 4)
+    size = min(_EDGE_LINES, len(filled) // 4) or (1 if len(filled) >= 3 else 0)
     if not size:
         return []
     return [("topo", index) for index in filled[:size]] + [("fim", index) for index in filled[-size:]]
@@ -100,7 +102,7 @@ def clean_page_furniture(pages: list[str]) -> tuple[list[str], list[str]]:
 
     repeated: set[tuple[str, str]] = set()
     if filled_pages >= _MIN_PAGES:
-        threshold = max(3, filled_pages * _MIN_SHARE)
+        threshold = filled_pages if filled_pages < 4 else max(3, filled_pages * _MIN_SHARE)
         repeated = {
             (side, key) for (side, key), count in counts.items()
             if count >= threshold and len(variants[side, re.sub(r"[0-9]+", "#", key)]) == 1
@@ -218,7 +220,8 @@ def front_matter(fields: dict[str, object]) -> str:
 
 
 def document_front_matter(
-    name: str, method: str, used_ocr: bool, pages: int, text: str, masked: bool
+    name: str, method: str, used_ocr: bool, pages: int, text: str, masked: bool,
+    warnings: tuple[str, ...] = (),
 ) -> str:
     return front_matter(
         {
@@ -230,5 +233,6 @@ def document_front_matter(
             "processo": detect_cnj(text),
             "tokens_aprox": estimate_tokens(text),
             "dados_mascarados": True if masked else None,
+            "avisos": "; ".join(warnings),
         }
     )

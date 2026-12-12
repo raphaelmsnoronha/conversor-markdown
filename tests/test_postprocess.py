@@ -30,6 +30,31 @@ class MaskDataTests(unittest.TestCase):
 
 
 class PageFurnitureTests(unittest.TestCase):
+    def test_cleans_three_line_pages_with_a_fused_pje_footer(self):
+        pages = [
+            f"Tribunal de Justiça do Estado de Minas Gerais Poder Judiciário\n"
+            f"Corpo {i}\nNum. 123456 - Pág. {i} Assinado eletronicamente por: Maria"
+            for i in range(1, 5)
+        ]
+        cleaned, _ = clean_page_furniture(pages)
+        self.assertEqual(cleaned[0], pages[0].replace(" - Pág. 1", ""))
+        self.assertEqual(cleaned[1:], ["Corpo 2", "Corpo 3", "Corpo 4"])
+
+    def test_three_page_document_requires_repetition_on_every_page(self):
+        pages = [f"Tribunal de Justiça de Minas Gerais\nTexto {i}\nPág. {i}" for i in range(1, 4)]
+        self.assertEqual(clean_page_furniture(pages)[0][1:], ["Texto 2", "Texto 3"])
+        pages[-1] = pages[-1].replace("Tribunal de Justiça de Minas Gerais", "Outro cabeçalho")
+        self.assertIn("Tribunal de Justiça de Minas Gerais", clean_page_furniture(pages)[0][1])
+
+    def test_leaves_similar_content_and_distinct_fused_signatures(self):
+        pages = [
+            f"Tribunal de Justiça reconheceu causa {i}\nTrecho\n"
+            f"Num. 456 - Pág. {i} Assinado eletronicamente por: Pessoa {i}"
+            for i in range(1, 4)
+        ]
+        self.assertEqual(clean_page_furniture(pages)[0],
+                         [page.replace(f" - Pág. {i}", "") for i, page in enumerate(pages, 1)])
+
     def test_only_recognized_repeated_edge_lines_and_pagination_are_removed(self):
         header = "**Tribunal de Justiça de Minas Gerais**"
         footer = "Assinado eletronicamente por: Maria"

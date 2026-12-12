@@ -1,67 +1,114 @@
-"""PDF -> Markdown.
-
-v2 (12/12/2026):
-- PDF digital: pymupdf4llm (mantém títulos, listas e TABELAS em Markdown).
-- Páginas escaneadas: OCRmyPDF (endireita, gira, tessdata_best, todas as CPUs) quando instalado;
-  senão, OCR interno com deskew e páginas em paralelo.
-v3: OCR pode ser cancelado, tem limite de tempo e informa o andamento; cabeçalhos e rodapés
-repetidos saem do texto (opcional).
-"""
+"""Extração de texto digital e OCR por página de PDF."""
 from __future__ import annotations
 
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
+import unicodedata
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 import fitz
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from config import AppConfig
 from converters.common import ConversionResult, ProgressFn, check_cancel, report
-from converters.ocr import image_to_text, tessdata_env
+from converters.ocr import recognize_image, tessdata_env
+from converters.ocr_fix import fix_legal_ocr, legal_fix_warning
 from converters.processes import run_process
 from postprocess import clean_page_furniture, page_heading
 
 logger = logging.getLogger("markdown_converter")
+_pdf_lock = threading.Lock()
+_LIGATURES = str.maketrans({"ﬁ": "fi", "ﬂ": "fl", "ﬀ": "ff", "ﬃ": "ffi", "ﬄ": "ffl"})
 
 
 def _workers(config: AppConfig) -> int:
     return config.ocr_workers or max(1, (os.cpu_count() or 2) - 1)
 
 
-def _pages_needing_ocr(document: fitz.Document, config: AppConfig, force_ocr: bool) -> list[int]:
-    if force_ocr:
-        return list(range(document.page_count))
-    result = []
+def _text_blocks(page: fitz.Page) -> list[tuple]:
+    return [block for block in page.get_text("blocks", sort=True) if block[6] == 0 and block[4].strip()]
+
+
+def _classify(page: fitz.Page, config: AppConfig) -> str:
+    rect = page.rect * page.derotation_matrix
+    area = abs(rect)
+    if not area:
+        return "texto"
+    chars = sum(len(word[4]) for word in page.get_text("words"))
+    cover = max((abs(fitz.Rect(info["bbox"]) & rect) / area for info in page.get_image_info()), default=0.0)
+    if not chars:
+        return "ocr" if cover > 0 or page.get_drawings() else "texto"
+    if chars < config.min_pdf_text_chars and cover >= 0.02:
+        return "ocr"
+    if cover > 0 and cover >= config.image_page_coverage:
+        text_area = sum(abs(fitz.Rect(block[:4]) & rect) for block in _text_blocks(page)) / area
+        if text_area <= 0.15:
+            return "mista"
+    return "texto"
+
+
+def _classify_pages(
+    document: fitz.Document, config: AppConfig, force_ocr: bool, cancel: threading.Event | None = None,
+) -> dict[int, str]:
+    pages = {}
     for index, page in enumerate(document):
-        text = page.get_text("text").strip()
-        if not text or (len(text) < config.min_pdf_text_chars and page.get_image_info()):
-            result.append(index)
-    return result
+        check_cancel(cancel)
+        try:
+            pages[index] = "ocr" if force_ocr else _classify(page, config)
+        except (RuntimeError, ValueError):
+            logger.warning("Não foi possível classificar a página %s do PDF.", index + 1, exc_info=True)
+            pages[index] = "texto"
+    return pages
+
+
+def _ocr_timeout(config: AppConfig) -> RuntimeError:
+    return RuntimeError(
+        f"O OCR passou do limite de {config.ocr_timeout_min} minutos e foi interrompido. "
+        "Aumente 'ocr_timeout_min' no config.json ou divida o PDF."
+    )
+
+
+def _remaining(deadline: float | None, config: AppConfig) -> float:
+    if deadline is None:
+        return 0.0
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise _ocr_timeout(config)
+    return remaining
 
 
 def _run_ocrmypdf(
     source: Path,
     target: Path,
     config: AppConfig,
-    force_ocr: bool,
+    mode: str,
     progress: ProgressFn | None = None,
     cancel: threading.Event | None = None,
     page_count: int = 0,
+    deadline: float | None = None,
 ) -> bool:
     exe = shutil.which("ocrmypdf")
-    if not exe or not config.use_ocrmypdf:
+    if not exe:
+        logger.warning("OCRmyPDF não encontrado; usando o OCR interno.")
         return False
-    cmd = [exe, "-l", config.ocr_language, "--rotate-pages", "--deskew",
-           "--output-type", "pdf", "--optimize", "0", "--jobs", str(_workers(config) + 1),
-           "--force-ocr" if force_ocr else "--skip-text",
-           "-q", str(source), str(target)]
-    env = {**os.environ, **tessdata_env(config)}
+    cmd = [exe, "-l", config.ocr_language, "--rotate-pages", "--rotate-pages-threshold", "3",
+           "--output-type", "pdf", "--optimize", "0", "--jobs", str(_workers(config) + 1), mode]
+    if mode != "--redo-ocr":
+        cmd.append("--deskew")
+    cmd.extend(("-q", str(source), str(target)))
+    env = os.environ.copy()
+    env.pop("TESSDATA_PREFIX", None)
+    env.update(tessdata_env(config, need_configs=True))
+    # O processo pode ser encerrado antes que o OCRmyPDF remova seus próprios temporários.
+    for name in ("TMPDIR", "TEMP", "TMP"):
+        env[name] = str(target.parent.resolve())
     errors_path = target.with_suffix(".stderr.txt")
     pages = f" de {page_count} página(s)" if page_count else ""
 
@@ -70,14 +117,14 @@ def _run_ocrmypdf(
 
     try:
         with errors_path.open("wb") as errors:
-            code = run_process(cmd, env=env, stderr=errors, timeout=config.ocr_timeout_min * 60,
+            code = run_process(cmd, env=env, stderr=errors, timeout=_remaining(deadline, config),
                                cancel=cancel, on_wait=on_wait)
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(
-            f"O OCR passou do limite de {config.ocr_timeout_min} minutos e foi interrompido. "
-            "Aumente 'ocr_timeout_min' no config.json ou divida o PDF."
-        ) from exc
-    if code == 0 and target.exists():
+        raise _ocr_timeout(config) from exc
+    except OSError:
+        logger.warning("Não foi possível executar o OCRmyPDF.", exc_info=True)
+        return False
+    if code == 0 and target.is_file():
         return True
     try:
         detail = errors_path.read_text(encoding="utf-8", errors="replace").strip()[-1500:]
@@ -88,51 +135,239 @@ def _run_ocrmypdf(
     return False
 
 
-def _markdown_pages(path: Path) -> list[str]:
+def _raw_pages(document: fitz.Document, indexes: list[int], cancel: threading.Event | None = None) -> dict[int, str]:
+    texts = {}
+    for index in indexes:
+        check_cancel(cancel)
+        try:
+            texts[index] = document[index].get_text().strip()
+        except (RuntimeError, ValueError):
+            logger.warning("Não foi possível recuperar a página %s.", index + 1, exc_info=True)
+            texts[index] = ""
+    return texts
+
+
+def _words(text: str) -> list[str]:
+    text = unicodedata.normalize("NFKC", text).casefold()
+    return re.findall(r"[^\W\d_]{3,}", text)
+
+
+def _repair_legacy_tables(text: str) -> str:
+    def repair(match: re.Match[str]) -> str:
+        columns = match[1].split("|")
+        merged = match[3].split("|")
+        if (len(columns) < 2 or len(merged) != len(columns) or not merged[0].strip() or len(set(merged)) != 1
+                or any(label.strip() != f"Col{i}" for i, label in enumerate(columns[1:], 2))):
+            return match[0]
+        # O legado promove texto acima da tabela a cabeçalho e repete a célula mesclada.
+        header = "|" + merged[0] + "|" * len(columns)
+        return f"{columns[0].strip()}\n\n{header}\n{match[2]}"
+
+    return re.sub(r"^\|([^\\\n]+)\|\n(\|(?: *---+ *\|)+)\n\|([^\\\n]+)\|$", repair, text, flags=re.M)
+
+
+def _markdown_pages(
+    document: fitz.Document, config: AppConfig, indexes: list[int], warnings: list[str],
+    cancel: threading.Event | None = None,
+) -> dict[int, str]:
+    if not indexes:
+        return {}
     import pymupdf4llm
 
-    chunks = pymupdf4llm.to_markdown(str(path), page_chunks=True, use_ocr=False, show_progress=False)
-    return [chunk.get("text", "").strip() for chunk in chunks]
+    def to_markdown(page_numbers: list[int], layout: bool) -> dict[int, str]:
+        if hasattr(pymupdf4llm, "use_layout"):
+            pymupdf4llm.use_layout(layout)
+        options = {"use_ocr": False} if layout else {}
+        chunks = pymupdf4llm.to_markdown(document, pages=page_numbers, page_chunks=True,
+                                         show_progress=False, **options)
+        if len(chunks) != len(page_numbers):
+            raise RuntimeError("O extrator retornou um número de páginas diferente do solicitado.")
+        texts = [chunk.get("text", "").strip() for chunk in chunks]
+        if not layout:
+            texts = [_repair_legacy_tables(text) for text in texts]
+        return dict(zip(page_numbers, texts))
+
+    previous_layout = getattr(pymupdf4llm, "_use_layout", False)
+    layout = previous_layout and config.pdf_layout != "off"
+    try:
+        try:
+            pages = to_markdown(indexes, layout)
+        except (RuntimeError, ValueError, TypeError, IndexError, KeyError, ImportError, OSError):
+            logger.warning("Falha ao extrair Markdown do PDF; tentando recuperar o texto.", exc_info=True)
+            pages = _raw_pages(document, indexes, cancel)
+            warnings.append("PDF com defeito")
+            return pages
+        if not layout:
+            return pages
+
+        raw = _raw_pages(document, indexes, cancel)
+        raw_words = {index: _words(text) for index, text in raw.items()}
+
+        def recall(index: int, text: str) -> float:
+            found = set(_words(text))
+            return sum(word in found for word in raw_words[index]) / max(1, len(raw_words[index]))
+
+        weak = []
+        for index in indexes:
+            # Uma tabela curta pode concentrar quase todo o conteúdo útil da página.
+            minimum_words = 8 if re.search(r"^\|(?: *---+ *\|)+", pages[index], re.M) else 20
+            if len(raw_words[index]) >= minimum_words and recall(index, pages[index]) < 0.985:
+                weak.append(index)
+        if weak:
+            try:
+                legacy = to_markdown(weak, False)
+            except (RuntimeError, ValueError, TypeError, IndexError, KeyError, ImportError, OSError):
+                logger.warning("Falha no modo legado; tentando recuperar o texto do PDF.", exc_info=True)
+                legacy = {}
+            for index in weak:
+                recovered = legacy.get(index, "")
+                pages[index] = recovered if recall(index, recovered) > recall(index, pages[index]) else raw[index]
+            page_numbers = ", ".join(str(index + 1) for index in weak)
+            warnings.append(f"Página(s) {page_numbers}: texto refeito por divergência do modo layout")
+        return pages
+    finally:
+        if hasattr(pymupdf4llm, "use_layout"):
+            pymupdf4llm.use_layout(previous_layout)
+
+
+def _render_page(page: fitz.Page, kind: str, config: AppConfig) -> tuple[Image.Image, list[str], list[str]]:
+    zoom = min(config.pdf_render_dpi / 72, 5000 / max(page.rect.width, page.rect.height, 1))
+    scale = fitz.Matrix(zoom, zoom)
+    pix = page.get_pixmap(matrix=scale, colorspace=fitz.csRGB, alpha=False)
+    image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    above, below = [], []
+    if kind == "mista":
+        draw = ImageDraw.Draw(image)
+        for block in _text_blocks(page):
+            rect = fitz.Rect(block[:4]) * page.rotation_matrix
+            (above if (rect.y0 + rect.y1) / 2 < (page.rect.y0 + page.rect.y1) / 2 else below).append(block[4].strip())
+            mask = (rect + (-2, -2, 2, 2)) * scale
+            draw.rectangle((mask.x0 - pix.x, mask.y0 - pix.y, mask.x1 - pix.x, mask.y1 - pix.y), fill="white")
+    return image, above, below
 
 
 def _internal_ocr(
-    path: Path,
-    indexes: list[int],
+    document: fitz.Document,
+    kinds: dict[int, str],
     config: AppConfig,
-    progress: ProgressFn | None = None,
-    cancel: threading.Event | None = None,
-) -> dict[int, str]:
-    images: dict[int, Image.Image] = {}
-    with fitz.open(path) as document:
-        for index in indexes:  # renderiza em série (PyMuPDF não é thread-safe), OCR em paralelo
+    progress: ProgressFn | None,
+    cancel: threading.Event | None,
+    deadline: float | None,
+) -> dict[int, tuple[str, int]]:
+    if not kinds:
+        return {}
+    queue = iter(kinds.items())
+    texts = {}
+    pending = {}
+    stop = threading.Event()
+    workers = _workers(config)
+
+    def read(image: Image.Image, above: list[str], below: list[str]) -> tuple[str, int]:
+        with image:
+            text, changes = recognize_image(image, config, cancel=stop)
+        return "\n\n".join(part for part in ("\n".join(above), text.strip(), "\n".join(below)) if part), changes
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        try:
+            while True:
+                while len(pending) < workers * 2 and (job := next(queue, None)) is not None:
+                    check_cancel(cancel)
+                    _remaining(deadline, config)
+                    index, kind = job
+                    image, above, below = _render_page(document[index], kind, config)
+                    if image.getextrema() == ((255, 255),) * 3:
+                        image.close()
+                        texts[index] = ("\n\n".join(above + below), 0)
+                    else:
+                        pending[pool.submit(read, image, above, below)] = index
+                if not pending:
+                    break
+                done, _ = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
+                check_cancel(cancel)
+                _remaining(deadline, config)
+                for future in done:
+                    texts[pending.pop(future)] = future.result()
+                    report(progress, f"OCR: página {len(texts)} de {len(kinds)}")
             check_cancel(cancel)
-            page = document[index]
-            zoom = min(config.pdf_render_dpi / 72, 5000 / max(page.rect.width, page.rect.height, 1))
-            pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=fitz.csRGB, alpha=False)
-            image = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
-            if image.getextrema() != ((255, 255),) * 3:
-                images[index] = image
-    texts: dict[int, str] = {}
-    total = len(images)
-    stop_ocr = threading.Event()
-    pool = ThreadPoolExecutor(max_workers=_workers(config))
-    try:
-        futures = {}
-        for index, image in images.items():
-            check_cancel(cancel)
-            futures[pool.submit(image_to_text, image, config, cancel=stop_ocr)] = index
-        pending = set(futures)
-        while pending:
-            check_cancel(cancel)
-            done, pending = wait(pending, timeout=0.2, return_when=FIRST_COMPLETED)
-            for future in done:
-                texts[futures[future]] = future.result().strip()
-                report(progress, f"OCR: página {len(texts)} de {total}")
-        check_cancel(cancel)
-    finally:
-        stop_ocr.set()
-        pool.shutdown(wait=True, cancel_futures=True)
+            _remaining(deadline, config)
+        finally:
+            stop.set()
+            for future in pending:
+                future.cancel()
+            # A saída do executor aguarda a limpeza dos Jobs do Windows, também ao cancelar.
     return texts
+
+
+def _extract_pdf(
+    path: Path, config: AppConfig, force_ocr: bool, progress: ProgressFn | None,
+    cancel: threading.Event | None,
+) -> tuple[list[str], str, list[str]]:
+    warnings: list[str] = []
+    method = "pdf-text"
+    fixes: dict[int, int] = {}
+    with fitz.open(path) as document:
+        if document.needs_pass:
+            raise RuntimeError("PDF protegido por senha.")
+        classes = _classify_pages(document, config, force_ocr, cancel)
+        ocr = {index: kind for index, kind in classes.items() if kind != "texto"}
+        digital = [index for index, kind in classes.items() if kind == "texto"]
+        mixed = sum(kind == "mista" for kind in ocr.values())
+        report(progress, f"Lendo {document.page_count} página(s)…")
+        pages = _markdown_pages(document, config, digital, warnings, cancel)
+        deadline = time.monotonic() + config.ocr_timeout_min * 60 if config.ocr_timeout_min else None
+        if ocr:
+            method = "pdf-ocr"
+            fallback = ocr
+            if config.use_ocrmypdf:
+                mode = "--force-ocr" if force_ocr else "--redo-ocr" if mixed else "--skip-text"
+                with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                    target = Path(tmp) / "ocr.pdf"
+                    if _run_ocrmypdf(path, target, config, mode, progress, cancel, len(ocr), deadline):
+                        try:
+                            with fitz.open(target) as ocred:
+                                if ocred.page_count != document.page_count:
+                                    raise ValueError("O OCRmyPDF mudou a quantidade de páginas.")
+                                for index in ocr:
+                                    check_cancel(cancel)
+                                    extracted = ocred[index].get_text().strip()
+                                    if config.ocr_legal_fix:
+                                        extracted, fixes[index] = fix_legal_ocr(extracted)
+                                    pages[index] = extracted
+                                fallback = {index: kind for index, kind in ocr.items() if len(pages[index].split()) < 80}
+                                method = "pdf-ocrmypdf"
+                        except (RuntimeError, ValueError, OSError):
+                            logger.warning("Não foi possível verificar a saída do OCRmyPDF.", exc_info=True)
+                    if method == "pdf-ocr":
+                        warnings.append("OCRmyPDF falhou; usado o OCR interno")
+                        for index in ocr:
+                            pages.pop(index, None)
+                            fixes.pop(index, None)
+            if fallback:
+                if method == "pdf-ocrmypdf":
+                    method = "pdf-ocrmypdf+interno"
+                    warnings.append(f"OCRmyPDF deixou {len(fallback)} página(s) com pouco texto; refeitas pelo OCR interno")
+                for index, (text, count) in _internal_ocr(document, fallback, config, progress, cancel, deadline).items():
+                    if len(text) > len(pages.get(index, "")):
+                        pages[index] = text
+                        fixes[index] = count
+            if mixed:
+                warnings.append(f"{mixed} página(s) escaneada(s) com carimbo em texto: OCR aplicado ao corpo")
+            missing = [index for index in ocr if not pages.get(index)]
+            pages.update(_raw_pages(document, missing, cancel))
+        if document.is_repaired or "PDF com defeito" in warnings:
+            if not any(pages.values()):
+                raise RuntimeError("Não foi possível ler o PDF: o arquivo está danificado ou incompleto.")
+            if "PDF com defeito" in warnings:
+                warnings.remove("PDF com defeito")
+            warnings.append(f"PDF com defeito: {sum(bool(text) for text in pages.values())} de "
+                            f"{document.page_count} páginas recuperadas")
+        count = sum(fixes.values())
+        if count:
+            warnings.append(legal_fix_warning(count))
+        return [
+            unicodedata.normalize("NFC", pages.get(index, "").translate(_LIGATURES))
+            for index in classes
+        ], method, warnings
 
 
 def convert_pdf(
@@ -142,28 +377,14 @@ def convert_pdf(
     progress: ProgressFn | None = None,
     cancel: threading.Event | None = None,
 ) -> ConversionResult:
-    with fitz.open(path) as document:
-        if document.needs_pass:
-            raise RuntimeError("PDF protegido por senha.")
-        page_count = document.page_count
-        ocr_pages = _pages_needing_ocr(document, config, force_ocr)
-
-    used_ocr = False
-    method = "pdf-text"
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-        source = path
-        if ocr_pages:
-            ocred = Path(tmp) / "ocr.pdf"
-            if _run_ocrmypdf(path, ocred, config, force_ocr, progress, cancel, len(ocr_pages)):
-                source, used_ocr, method = ocred, True, "pdf-ocrmypdf"
+    # PyMuPDF e a seleção do motor de layout são globais ao processo.
+    while not _pdf_lock.acquire(timeout=0.2):
         check_cancel(cancel)
-        report(progress, f"Lendo {page_count} página(s)…")
-        pages = _markdown_pages(source)
-        if ocr_pages and not used_ocr:  # sem OCRmyPDF: OCR interno só nas páginas sem texto
-            for index, text in _internal_ocr(path, ocr_pages, config, progress, cancel).items():
-                if len(text) > len(pages[index]):
-                    pages[index] = text
-            used_ocr, method = True, "pdf-ocr"
+    try:
+        check_cancel(cancel)
+        pages, method, warnings = _extract_pdf(path, config, force_ocr, progress, cancel)
+    finally:
+        _pdf_lock.release()
 
     if not any(pages):
         raise RuntimeError("Nenhuma página retornou texto.")
@@ -175,4 +396,5 @@ def convert_pdf(
     for number, text in enumerate(pages, 1):
         heading = page_heading(number, config.compact_page_marks)
         parts.append(f"{heading}\n\n" + (text or "[Sem texto extraído nesta página.]"))
-    return ConversionResult(markdown="\n\n".join(parts), method=method, used_ocr=used_ocr, pages=len(pages))
+    return ConversionResult(markdown="\n\n".join(parts), method=method, used_ocr=method != "pdf-text",
+                            pages=len(pages), warnings=tuple(warnings))

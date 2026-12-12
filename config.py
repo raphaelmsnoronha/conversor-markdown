@@ -28,9 +28,15 @@ class AppConfig:
     min_pdf_text_chars: int = 40
     pdf_render_dpi: int = 300
     deskew: bool = True
-    use_ocrmypdf: bool = True
+    use_ocrmypdf: bool = False
+    pdf_layout: str = "off"  # auto | on | off
+    ocr_osd: bool = True
+    ocr_osd_min_conf: float = 3.0
+    ocr_preprocess: bool = True
+    ocr_legal_fix: bool = True
+    image_page_coverage: float = 0.5
     ocr_workers: int = 0  # 0 = automático (núcleos - 1)
-    ocr_timeout_min: int = 180  # limite do OCRmyPDF por arquivo; 0 = sem limite
+    ocr_timeout_min: int = 180  # limite do OCR de PDF por arquivo; 0 = sem limite
     # Limpeza para IA
     front_matter: bool = True  # cabeçalho YAML com origem, data, método e OCR
     compact_page_marks: bool = True  # "[p. 3]" no lugar de "## Página 3"
@@ -66,6 +72,8 @@ def _read_raw(path: Path) -> dict[str, Any]:
 
 
 def _valid_setting(key: str, value: Any, default: Any) -> bool:
+    if type(default) is float:
+        return type(value) in (int, float) and 0 <= value <= 100
     if type(value) is not type(default):
         return False
     if type(value) is int:
@@ -75,6 +83,8 @@ def _valid_setting(key: str, value: Any, default: Any) -> bool:
         return all(isinstance(name, str) and isinstance(alias, str) for name, alias in value.items())
     if key == "theme":
         return value in ("auto", "claro", "escuro")
+    if key == "pdf_layout":
+        return value in ("auto", "on", "off")
     if key == "output_mode":
         return value == "same_folder"
     return True
