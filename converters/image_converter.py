@@ -7,6 +7,7 @@ from PIL import Image, ImageOps
 from config import AppConfig
 from converters.common import ConversionResult
 from converters.ocr import image_to_text
+from postprocess import page_heading
 
 
 def convert_image(path: Path, config: AppConfig) -> ConversionResult:
@@ -18,7 +19,7 @@ def convert_image(path: Path, config: AppConfig) -> ConversionResult:
             with ImageOps.exif_transpose(image) as upright:
                 pages.append(image_to_text(upright, config).strip())
         text = pages[0] if count == 1 else "\n\n".join(
-            f"## Página {i}\n\n" + (value or "[Sem texto extraído nesta página.]")
+            f"{page_heading(i, config.compact_page_marks)}\n\n" + (value or "[Sem texto extraído nesta página.]")
             for i, value in enumerate(pages, 1)
         )
 
@@ -26,4 +27,5 @@ def convert_image(path: Path, config: AppConfig) -> ConversionResult:
         raise RuntimeError("OCR não retornou texto para a imagem.")
 
     markdown = f"# {path.stem}\n\n{text.strip()}\n"
-    return ConversionResult(markdown=markdown, method="image-ocr", used_ocr=True)
+    return ConversionResult(markdown=markdown, method="image-ocr", used_ocr=True,
+                            pages=count if count > 1 else 0)

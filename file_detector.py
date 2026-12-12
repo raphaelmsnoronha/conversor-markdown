@@ -34,3 +34,36 @@ def detect_file_type(path: Path) -> str:
     if suffix in EMAIL_EXTENSIONS:
         return "email"
     return "unsupported"
+
+
+def is_supported(path: Path) -> bool:
+    return path.suffix.lower() in SUPPORTED_EXTENSIONS and not path.name.startswith("~$")
+
+
+def _pattern(extensions: set[str]) -> str:
+    return " ".join(f"*{ext}" for ext in sorted(extensions))
+
+
+# Filtros para as janelas "Abrir arquivo" (um lugar só, para não ficarem desatualizados).
+DIALOG_FILETYPES = [
+    ("Arquivos suportados", _pattern(SUPPORTED_EXTENSIONS)),
+    ("PDF", "*.pdf"),
+    ("Word", _pattern({".docx", *LEGACY_WORD_EXTENSIONS})),
+    ("Excel e planilhas", _pattern(EXCEL_EXTENSIONS)),
+    ("Imagens", _pattern(IMAGE_EXTENSIONS)),
+    ("E-mails", _pattern({".eml", ".msg"})),
+    ("HTML e páginas salvas", _pattern(HTML_EXTENSIONS)),
+    ("Todos os arquivos", "*.*"),
+]
+
+TYPE_LABELS = {
+    "docx": "Word",
+    "word_legacy": "Word",
+    "pdf": "PDF",
+    "image": "Imagem",
+    "html": "HTML",
+    "excel": "Planilha",
+    "markitdown": "Office",
+    "email": "E-mail",
+    "unsupported": "?",
+}

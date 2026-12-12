@@ -11,5 +11,13 @@
   "pdf_render_dpi": 300,
   "deskew": true,
   "use_ocrmypdf": true,
-  "ocr_workers": 0
+  "ocr_workers": 0,
+  "ocr_timeout_min": 180,
+  "front_matter": true,
+  "compact_page_marks": true,
+  "clean_headers_footers": true,
+  "mask_data": false,
+  "mask_names": {},
+  "theme": "auto",
+  "window_geometry": ""
 }

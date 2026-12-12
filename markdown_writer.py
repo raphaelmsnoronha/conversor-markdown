@@ -5,19 +5,22 @@ from pathlib import Path
 from config import AppConfig
 
 
-def build_output_path(source: Path, config: AppConfig) -> Path:
+def build_output_path(source: Path, config: AppConfig, taken: set[Path] | None = None) -> Path:
+    """Caminho do .md. `taken` são saídas já gravadas neste lote: nunca são sobrescritas
+    (ex.: contrato.pdf e contrato.docx indo para a mesma pasta)."""
+    taken = taken or set()
     if config.output_mode != "same_folder":
         raise ValueError(f"output_mode inválido ou ainda não suportado: {config.output_mode}")
 
     output_dir = Path(config.output_dir).expanduser() if config.output_dir else source.parent
     candidate = output_dir / f"{source.stem}.md"
-    if config.overwrite or not candidate.exists():
+    if candidate not in taken and (config.overwrite or not candidate.exists()):
         return candidate
 
     index = 1
     while True:
         numbered = output_dir / f"{source.stem} ({index}).md"
-        if not numbered.exists():
+        if numbered not in taken and not numbered.exists():
             return numbered
         index += 1
 
