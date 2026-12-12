@@ -19,8 +19,10 @@ def convert_docx(path: Path) -> ConversionResult:
         strip=["span"],
     )
 
-    if result.messages:
-        notes = "\n".join(f"- {message.message}" for message in result.messages)
+    # Avisos de estilo ("Unrecognised paragraph style") são ruído: só gastam leitura da IA.
+    relevant = [m for m in result.messages if "style" not in m.message.lower()]
+    if relevant:
+        notes = "\n".join(f"- {message.message}" for message in relevant)
         markdown = f"{markdown.rstrip()}\n\n<!-- Avisos da conversão DOCX:\n{notes}\n-->\n"
 
     return ConversionResult(markdown=markdown, method="docx-mammoth")

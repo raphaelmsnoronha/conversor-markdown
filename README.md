@@ -122,3 +122,14 @@ Para remover:
 - Tabelas complexas de Word podem ser simplificadas.
 - Arquivos manuscritos ou imagens de baixa qualidade podem ter OCR impreciso.
 - O atalho global pode depender de permissões do Windows e do foco do Explorer.
+
+## Versão 2 (12/12/2026)
+
+- **PDF escaneado:** OCR pelo [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF), que endireita e gira a página e usa todos os núcleos. Sem ele, o OCR interno também endireita a página e processa várias páginas em paralelo.
+- **PDF digital:** [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm), que mantém títulos, listas e **tabelas** em Markdown.
+- **Idiomas:** usa a [tessdata_best](https://github.com/tesseract-ocr/tessdata_best) do sistema (`TESSDATA_PREFIX`). O `instalar_tesseract_ocr.bat` instala Tesseract, OCRmyPDF e os idiomas.
+- **Word:** avisos de estilo do mammoth não vão mais para o Markdown.
+- **Executável:** agora em pasta (`dist\MarkdownConverter.exe` + `dist\_internal`), sem descompactar a cada uso. O `build_exe.bat` atualiza o `dist` preservando o `config.json`.
+- Novas opções no `config.json`: `deskew`, `use_ocrmypdf`, `ocr_workers` (0 = automático), `pdf_render_dpi` (300).
+
+Teste com os mesmos arquivos (versão 1 × 2): PDF escaneado torto de 8 páginas, 314 × 674 palavras; PDF com tabela, texto solto × tabela Markdown.
