@@ -1,0 +1,20 @@
+# Gerados / binários
+dist/
+dist_*/
+build/
+__pycache__/
+*.pyc
+*.exe
+
+# Registros de uso (têm caminhos de arquivos do computador)
+logs/
+*.log
+
+# Configuração pessoal do Windows (menu Iniciar)
+start_menu/
+
+# Modelos de OCR (baixe a tessdata_best: veja o README)
+resources/tessdata/
+
+# Saídas repetidas de testes
+test_samples/* (*).md

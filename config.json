@@ -1,0 +1,15 @@
+{
+  "hotkey": "ctrl+alt+m",
+  "output_mode": "same_folder",
+  "output_dir": "",
+  "overwrite": false,
+  "open_after_conversion": false,
+  "ocr_language": "por+eng",
+  "tesseract_cmd": "",
+  "tessdata_dir": "",
+  "min_pdf_text_chars": 40,
+  "pdf_render_dpi": 300,
+  "deskew": true,
+  "use_ocrmypdf": true,
+  "ocr_workers": 0
+}
