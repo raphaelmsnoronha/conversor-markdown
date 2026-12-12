@@ -133,3 +133,9 @@ Para remover:
 - Novas opções no `config.json`: `deskew`, `use_ocrmypdf`, `ocr_workers` (0 = automático), `pdf_render_dpi` (300).
 
 Teste com os mesmos arquivos (versão 1 × 2): PDF escaneado torto de 8 páginas, 314 × 674 palavras; PDF com tabela, texto solto × tabela Markdown.
+
+## Licença
+
+Código sob a [Licença MIT](LICENSE): qualquer pessoa pode usar, modificar e redistribuir, mantendo o aviso de autoria.
+
+Bibliotecas de terceiros mantêm as próprias licenças. Atenção: o [PyMuPDF/pymupdf4llm](https://github.com/pymupdf/PyMuPDF) é AGPL-3.0. Quem **distribuir o .exe** (que embute o PyMuPDF) precisa seguir a AGPL, ou obter licença comercial da Artifex. Usar o programa no próprio computador não tem restrição.
