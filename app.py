@@ -1,148 +1,106 @@
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
 import sys
-from dataclasses import replace
+import threading
 from pathlib import Path
 
-from config import load_config
-from explorer_selection import get_selected_file
-from file_detector import detect_file_type
-from hotkey import register_hotkey, run_hotkey_listener, unhook_hotkeys, wait_for_hotkeys
+from config import APP_NAME, load_config
+from conversion import convert_file, convert_text, save_markdown  # noqa: F401  (convert_file é a API pública)
+from explorer_selection import get_selected_files
+from hotkey import register_hotkey, run_hotkey_listener, unhook_hotkeys, wait_for_hotkeys  # noqa: F401
 from logger import setup_logger
-from markdown_writer import build_output_path, write_markdown
-from notifications import notify_error, notify_success
+from notifications import notify_error, notify_info, notify_success
+
+_busy = threading.Lock()
+_last_output: list[Path] = []
 
 
-def convert_file(
-    input_path: str | Path,
-    conversion_mode: str = "auto",
-    output_dir: str | None = None,
-) -> Path:
-    config = load_config()
-    logger = setup_logger()
-
-    source = Path(input_path).expanduser().resolve()
-    if not source.exists():
-        raise FileNotFoundError(f"Arquivo não encontrado: {source}")
-    if not source.is_file():
-        raise ValueError(f"O caminho não é um arquivo: {source}")
-
-    file_type = _resolve_conversion_mode(source, conversion_mode)
-    logger.info(
-        "Iniciando conversão: input=%s type=%s requested_mode=%s",
-        source,
-        file_type,
-        conversion_mode,
-    )
-
-    if file_type == "docx":
-        from converters.docx_converter import convert_docx
-
-        result = convert_docx(source)
-    elif file_type == "pdf":
-        from converters.pdf_converter import convert_pdf
-
-        result = convert_pdf(source, config, force_ocr=conversion_mode == "pdf_ocr")
-    elif file_type == "image":
-        from converters.image_converter import convert_image
-
-        result = convert_image(source, config)
-    elif file_type == "html":
-        from converters.html_converter import convert_html
-
-        result = convert_html(source)
-    elif file_type == "excel":
-        from converters.excel_converter import convert_excel
-
-        result = convert_excel(source)
-    elif file_type == "word_legacy":
-        from converters.office_converter import convert_legacy_word
-
-        result = convert_legacy_word(source)
-    elif file_type == "markitdown":
-        from converters.office_converter import convert_with_markitdown
-
-        result = convert_with_markitdown(source)
-    elif file_type == "email":
-        from converters.office_converter import convert_eml
-
-        result = convert_eml(source)
-    else:
-        raise ValueError(f"Formato não suportado: {source.suffix}")
-
-    if output_dir is not None:
-        config = replace(config, output_dir=output_dir)
-    output_path = build_output_path(source, config)
-    write_markdown(output_path, result.markdown)
-
-    logger.info(
-        "Conversão concluída: input=%s output=%s method=%s used_ocr=%s",
-        source,
-        output_path,
-        result.method,
-        result.used_ocr,
-    )
-
-    if config.open_after_conversion:
-        os.startfile(output_path)  # type: ignore[attr-defined]
-
-    return output_path
-
-
-def _resolve_conversion_mode(source: Path, conversion_mode: str) -> str:
-    detected = detect_file_type(source)
-    if conversion_mode == "auto":
-        return detected
-    if conversion_mode == "docx":
-        if detected not in {"docx", "word_legacy"}:
-            raise ValueError("O modo Word aceita apenas .docx, .doc, .rtf ou .odt.")
-        return detected
-    if conversion_mode in {"pdf", "pdf_ocr"}:
-        if source.suffix.lower() != ".pdf":
-            raise ValueError("O modo PDF aceita apenas arquivos .pdf.")
-        return "pdf"
-    if conversion_mode == "image":
-        if detected != "image":
-            raise ValueError("O modo imagem aceita apenas .png, .jpg, .jpeg, .webp, .tif, .tiff, .bmp ou .gif.")
-        return "image"
-    if conversion_mode == "html":
-        if detected != "html":
-            raise ValueError("O modo HTML aceita apenas .html, .htm, .xhtml, .mhtml ou .mht.")
-        return "html"
-    if conversion_mode == "excel":
-        if detected != "excel":
-            raise ValueError("O modo Excel aceita apenas .xlsx, .xlsm, .xltx, .xltm, .xls, .csv ou .tsv.")
-        return "excel"
-    raise ValueError(f"Modo de conversão desconhecido: {conversion_mode}")
+def reveal_in_folder(path: Path) -> None:
+    """Abre a pasta no Explorer com o arquivo já selecionado."""
+    subprocess.Popen(["explorer", f"/select,{path}"])
 
 
 def convert_selected_file() -> None:
+    """Atalho global e bandeja: converte o que estiver selecionado no Explorer."""
     logger = setup_logger()
+    if not _busy.acquire(blocking=False):
+        notify_info(APP_NAME, "Já há uma conversão em andamento. Aguarde o aviso de conclusão.")
+        return
     try:
-        selected = get_selected_file()
+        selected = get_selected_files()
         if not selected:
-            raise RuntimeError("Nenhum arquivo selecionado no Windows Explorer.")
-        output_path = convert_file(selected)
-        notify_success("Markdown gerado", str(output_path))
+            notify_error("Nada para converter", "Nenhum arquivo selecionado no Windows Explorer.")
+            return
+        _convert_with_notifications(selected)
     except Exception as exc:
         logger.exception("Falha na conversão por atalho")
         notify_error("Falha ao converter", str(exc))
+    finally:
+        _busy.release()
+
+
+def _convert_with_notifications(paths: list[Path], mode: str = "auto") -> int:
+    """Converte avisando o início, o sucesso e cada erro. Devolve o número de falhas."""
+    logger = setup_logger()
+    total = len(paths)
+    first = Path(paths[0]).name
+    notify_info(f"{APP_NAME}: convertendo…", first if total == 1 else f"{total} arquivos, começando por {first}")
+    outputs: list[Path] = []
+    errors: list[str] = []
+    taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
+    for path in paths:
+        try:
+            outputs.append(convert_file(path, mode, taken=taken))
+            print(f"Arquivo Markdown gerado: {outputs[-1]}")
+        except Exception as exc:
+            logger.exception("Falha ao converter %s", path)
+            errors.append(f"{Path(path).name}: {exc}")
+            print(f"Erro em {path}: {exc}", file=sys.stderr)
+    if outputs:
+        _last_output[:] = [outputs[-1]]
+    if errors:
+        done = f"{len(outputs)} de {total} convertido(s). " if total > 1 else ""
+        notify_error("Falha ao converter", done + " | ".join(errors))
+    elif total == 1:
+        notify_success("Markdown gerado", str(outputs[0]))
+    else:
+        notify_success("Markdown gerado", f"{total} arquivos convertidos em {outputs[-1].parent}")
+    return len(errors)
+
+
+def _open_window() -> None:
+    if getattr(sys, "frozen", False):
+        subprocess.Popen([sys.executable, "--gui"])
+    else:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--gui"])
+
+
+def _show_last_output() -> None:
+    if _last_output and _last_output[0].exists():
+        reveal_in_folder(_last_output[0])
+    else:
+        notify_info(APP_NAME, "Nenhum Markdown foi gerado desde que o programa abriu.")
 
 
 def run_background() -> None:
     config = load_config()
     logger = setup_logger()
     logger.info("Aplicativo iniciado em segundo plano. Hotkey=%s", config.hotkey)
-    notify_success("Conversor Markdown", f"Rodando em segundo plano: {config.hotkey}")
-    register_hotkey(config.hotkey, convert_selected_file)
+    shortcut = config.hotkey.replace("+", " + ").title()
+    notify_info(APP_NAME, f"Rodando em segundo plano. Selecione um arquivo no Explorer e aperte {shortcut}.")
+
+    def on_hotkey() -> None:
+        # Fora da thread do teclado, para um OCR demorado não travar o atalho.
+        threading.Thread(target=convert_selected_file, daemon=True).start()
+
+    register_hotkey(config.hotkey, on_hotkey)
 
     try:
         from tray import run_tray
 
-        run_tray(convert_selected_file, unhook_hotkeys)
+        run_tray(on_hotkey, unhook_hotkeys, _open_window, _show_last_output, config.hotkey)
     except Exception as exc:
         logger.warning("Bandeja indisponível; mantendo apenas hotkey. error=%s", exc)
         wait_for_hotkeys()
@@ -155,9 +113,10 @@ def install_requirements() -> int:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Converte DOCX, PDF e imagens em Markdown no Windows."
+        prog="MDNoronha",
+        description=f"{APP_NAME}: converte Word, PDF, planilhas, e-mails, páginas e imagens em Markdown.",
     )
-    parser.add_argument("file", nargs="?", help="Arquivo para converter manualmente.")
+    parser.add_argument("file", nargs="*", help="Arquivo(s) para converter direto, sem abrir a janela.")
     parser.add_argument(
         "--mode",
         choices=["auto", "docx", "pdf", "pdf_ocr", "image", "html", "excel"],
@@ -167,12 +126,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--gui",
         action="store_true",
-        help="Abre a janela para escolher arquivo e conversão.",
+        help="Abre a janela (os arquivos informados já entram na lista).",
     )
     parser.add_argument(
         "--background",
         action="store_true",
         help="Executa em segundo plano aguardando o atalho global.",
+    )
+    parser.add_argument(
+        "--sem-aviso",
+        action="store_true",
+        help="Não mostra notificações do Windows ao converter pela linha de comando.",
     )
     parser.add_argument(
         "--install-deps",
@@ -196,18 +160,29 @@ def main() -> int:
         if args.gui or not args.file:
             from gui import run_gui
 
-            run_gui(convert_file)
+            run_gui(args.file)
             return 0
-        if args.file:
-            output_path = convert_file(args.file, args.mode)
-            print(f"Arquivo Markdown gerado: {output_path}")
-            return 0
+        if args.sem_aviso:
+            failures = 0
+            for item in args.file:
+                try:
+                    print(f"Arquivo Markdown gerado: {convert_file(item, args.mode)}")
+                except Exception as exc:
+                    failures += 1
+                    logger.exception("Falha ao converter %s", item)
+                    print(f"Erro em {item}: {exc}", file=sys.stderr)
+            return 1 if failures else 0
+        # Botão direito do Explorer e linha de comando: o EXE não tem console,
+        # então o retorno é por notificação do Windows.
+        return 1 if _convert_with_notifications([Path(item) for item in args.file], args.mode) else 0
     except KeyboardInterrupt:
         logger.info("Aplicativo encerrado pelo usuário.")
         return 0
     except Exception as exc:
         logger.exception("Falha na execução")
-        print(f"Erro: {exc}", file=sys.stderr)
+        notify_error(f"{APP_NAME}: erro", str(exc))
+        if sys.stderr is not None:
+            print(f"Erro: {exc}", file=sys.stderr)
         return 1
 
 

@@ -1,143 +1,62 @@
 from __future__ import annotations
 
+import ctypes
 import os
+import queue
+import re
+import subprocess
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
-from tkinter import END, EXTENDED, BooleanVar, Listbox, StringVar, Tk, filedialog, messagebox, ttk
+from tkinter import BooleanVar, Menu, StringVar, Tk, filedialog, messagebox, ttk
 
-from config import load_config, resource_path, save_output_dir
+from config import APP_ID, APP_NAME, config_error, load_config, resource_path, save_output_dir, save_setting
+from conversion import Converted, convert_text, merge_documents, save_markdown
+from converters.common import ConversionCancelled
+from file_detector import DIALOG_FILETYPES, TYPE_LABELS, detect_file_type, is_supported
+from logger import setup_logger
+from markdown_writer import write_markdown
+from postprocess import estimate_tokens, format_tokens
 
+FOLDER_CONFIRM_LIMIT = 200
+CLIPBOARD_WARN_CHARS = 2_000_000
 
-ConversionFn = Callable[[str | Path, str, str | None], Path]
-
-
-MODE_LABELS = {
-    "Automatica": "auto",
-    "Word DOCX": "docx",
-    "PDF automatico": "pdf",
-    "PDF por OCR": "pdf_ocr",
-    "Imagem por OCR": "image",
-    "HTML / pagina salva": "html",
-    "Excel / planilha": "excel",
+STATUS_TEXT = {
+    "fila": "Na fila",
+    "convertendo": "Convertendo…",
+    "pronto": "Pronto",
+    "erro": "Erro",
+    "cancelado": "Cancelado",
 }
 
 
-SUPPORTED_FILETYPES = [
-    ("Arquivos suportados", "*.docx *.doc *.rtf *.odt *.pptx *.epub *.msg *.eml *.pdf *.xlsx *.xlsm *.xltx *.xltm *.xls *.csv *.tsv *.html *.htm *.xhtml *.mhtml *.mht *.png *.jpg *.jpeg *.webp *.tif *.tiff *.bmp *.gif"),
-    ("Excel e planilhas", "*.xlsx *.xlsm *.xltx *.xltm *.xls *.csv *.tsv"),
-    ("HTML e similares", "*.html *.htm *.xhtml *.mhtml *.mht"),
-    ("Todos os arquivos", "*.*"),
-]
+@dataclass
+class Item:
+    path: Path
+    status: str = "fila"
+    output: Path | None = None
+    tokens: int = 0
+    error: str = ""
+    note: str = ""  # complemento da situação (ex.: "OCR")
 
 
-def run_gui(convert_file: ConversionFn) -> None:
-    window = _create_window()
-    window.title("Conversor Markdown")
-    _set_window_icon(window)
-    window.geometry("760x500")
-    window.minsize(680, 420)
+def run_gui(initial_files: Iterable[str | Path] | None = None) -> None:
+    app = MainWindow(initial_files)
+    app.window.mainloop()
 
-    mode_var = StringVar(value="Automatica")
-    open_after_var = BooleanVar(value=False)
-    status_var = StringVar(value="Arraste arquivos para a lista ou use Adicionar.")
-    output_var = StringVar(value="")
-    destination_var = StringVar(value=_destination_label(load_config().output_dir))
-    last_outputs: list[Path] = []
 
-    root = ttk.Frame(window, padding=18)
-    root.pack(fill="both", expand=True)
-    root.columnconfigure(0, weight=1)
-    root.rowconfigure(2, weight=1)
-
-    top = ttk.Frame(root)
-    top.grid(row=0, column=0, sticky="ew")
-    top.columnconfigure(1, weight=1)
-
-    ttk.Label(top, text="Conversao").grid(row=0, column=0, sticky="w", padx=(0, 10), pady=6)
-    mode_box = ttk.Combobox(
-        top,
-        textvariable=mode_var,
-        values=list(MODE_LABELS.keys()),
-        state="readonly",
-    )
-    mode_box.grid(row=0, column=1, sticky="ew", pady=6)
-    ttk.Checkbutton(
-        top,
-        text="Abrir Markdown depois",
-        variable=open_after_var,
-    ).grid(row=0, column=2, sticky="e", padx=(14, 0), pady=6)
-
-    destination_frame = ttk.Frame(root)
-    destination_frame.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-    destination_frame.columnconfigure(1, weight=1)
-    ttk.Label(destination_frame, text="Destino").grid(row=0, column=0, sticky="w", padx=(0, 10))
-    ttk.Label(destination_frame, textvariable=destination_var, anchor="w").grid(
-        row=0, column=1, sticky="ew"
-    )
-    destination_buttons = ttk.Frame(destination_frame)
-    destination_buttons.grid(row=0, column=2, sticky="e", padx=(10, 0))
-    ttk.Button(
-        destination_buttons,
-        text="Escolher pasta",
-        command=lambda: _choose_destination(destination_var),
-    ).pack(side="left")
-    ttk.Button(
-        destination_buttons,
-        text="Pasta de origem",
-        command=lambda: _reset_destination(destination_var),
-    ).pack(side="left", padx=(8, 0))
-
-    list_frame = ttk.LabelFrame(root, text="Arquivos")
-    list_frame.grid(row=2, column=0, sticky="nsew", pady=(10, 8))
-    list_frame.columnconfigure(0, weight=1)
-    list_frame.rowconfigure(0, weight=1)
-
-    file_list = Listbox(list_frame, selectmode=EXTENDED)
-    file_list.grid(row=0, column=0, sticky="nsew", padx=(10, 0), pady=10)
-    scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=file_list.yview)
-    scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 10), pady=10)
-    file_list.configure(yscrollcommand=scrollbar.set)
-
-    _enable_drag_drop(window, file_list, status_var)
-
-    buttons = ttk.Frame(root)
-    buttons.grid(row=3, column=0, sticky="ew", pady=(4, 8))
-    convert_button = ttk.Button(
-        buttons,
-        text="Converter",
-        command=lambda: _convert_async(
-            convert_file,
-            file_list,
-            mode_var,
-            load_config().output_dir,
-            open_after_var,
-            status_var,
-            output_var,
-            last_outputs,
-            convert_button,
-            window,
-        ),
-    )
-    convert_button.pack(side="left")
-    ttk.Button(buttons, text="Adicionar", command=lambda: _choose_files(file_list)).pack(
-        side="left", padx=(10, 0)
-    )
-    ttk.Button(buttons, text="Remover", command=lambda: _remove_selected(file_list)).pack(
-        side="left", padx=(10, 0)
-    )
-    ttk.Button(buttons, text="Limpar", command=lambda: file_list.delete(0, END)).pack(
-        side="left", padx=(10, 0)
-    )
-    ttk.Button(buttons, text="Abrir pasta", command=lambda: _open_output_folder(last_outputs)).pack(
-        side="right"
-    )
-
-    ttk.Separator(root).grid(row=4, column=0, sticky="ew", pady=8)
-    ttk.Label(root, textvariable=status_var, wraplength=700).grid(row=5, column=0, sticky="ew", pady=4)
-    ttk.Label(root, textvariable=output_var, wraplength=700).grid(row=6, column=0, sticky="ew", pady=4)
-
-    window.mainloop()
+def _prepare_process() -> None:
+    """Nitidez em telas com escala 125%/150% e ícone próprio na barra de tarefas."""
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except Exception:
+        pass
 
 
 def _create_window() -> Tk:
@@ -149,64 +68,884 @@ def _create_window() -> Tk:
         return Tk()
 
 
-def _set_window_icon(window: Tk) -> None:
-    icon_path = resource_path("resources", "icon.ico")
-    if not icon_path.exists():
-        icon_path = Path(__file__).resolve().parent / "resources" / "icon.ico"
+def _system_is_dark() -> bool:
     try:
-        if icon_path.exists():
-            window.iconbitmap(str(icon_path))
-    except Exception:
-        return
+        import winreg
 
-
-def _enable_drag_drop(window: Tk, file_list: Listbox, status_var: StringVar) -> None:
-    if _enable_tkinterdnd2(window, file_list, status_var):
-        return
-    _enable_windnd(window, file_list, status_var)
-
-
-def _enable_tkinterdnd2(window: Tk, file_list: Listbox, status_var: StringVar) -> bool:
-    try:
-        from tkinterdnd2 import DND_FILES
-    except Exception:
-        return False
-
-    def dropped(event: object) -> None:
-        data = getattr(event, "data", "")
-        paths = [str(Path(path)) for path in window.tk.splitlist(data)]
-        _add_paths(file_list, paths)
-        status_var.set(f"{len(paths)} arquivo(s) adicionado(s).")
-
-    try:
-        for widget in (window, file_list):
-            widget.drop_target_register(DND_FILES)  # type: ignore[attr-defined]
-            widget.dnd_bind("<<Drop>>", dropped)  # type: ignore[attr-defined]
-        status_var.set("Arraste arquivos para a lista ou use Adicionar.")
-        return True
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
     except Exception:
         return False
 
 
-def _enable_windnd(window: Tk, file_list: Listbox, status_var: StringVar) -> None:
-    try:
-        import windnd
-    except Exception:
-        status_var.set("Arraste arquivos indisponivel; use o botao Adicionar.")
-        return
+def reveal_in_folder(path: Path) -> None:
+    """Abre a pasta no Explorer com o arquivo já selecionado."""
+    subprocess.Popen(["explorer", f"/select,{path}"])
 
-    def dropped(files: list[bytes | str]) -> None:
-        paths = [_decode_drop_path(item) for item in files]
-        _add_paths(file_list, paths)
-        status_var.set(f"{len(paths)} arquivo(s) adicionado(s).")
 
-    try:
-        window.update_idletasks()
-        windnd.hook_dropfiles(window, func=dropped, force_unicode=True)
-        windnd.hook_dropfiles(file_list, func=dropped, force_unicode=True)
-        status_var.set("Arraste arquivos para a lista ou use Adicionar.")
-    except Exception:
-        status_var.set("Arraste arquivos indisponivel; use o botao Adicionar.")
+class MainWindow:
+    def __init__(self, initial_files: Iterable[str | Path] | None = None) -> None:
+        _prepare_process()
+        self.logger = setup_logger()
+        self.window = _create_window()
+        self.window.title(APP_NAME)
+        self._set_window_icon()
+        self.scale = max(1.0, self.window.winfo_fpixels("1i") / 96)
+
+        config = load_config()
+        self.items: dict[str, Item] = {}
+        self.events: queue.Queue[Callable[[], None]] = queue.Queue()
+        self.worker: threading.Thread | None = None
+        self.cancel = threading.Event()
+        self.started_at = 0.0
+        self.progress_text = ""
+        self.current_label = ""
+        self.current_iid = ""
+        self.merged_tokens = 0
+        self.last_output: Path | None = None
+        self.closing = False
+        self.dark = False
+        self.accent_style = "TButton"
+
+        self.status_var = StringVar(value="Arraste arquivos ou pastas para a lista, ou use Adicionar.")
+        self.progress_var = StringVar(value="")
+        self.destination_mode = StringVar(value="pasta" if config.output_dir else "origem")
+        self.destination_dir = config.output_dir
+        self.destination_var = StringVar(value=config.output_dir or "(nenhuma pasta escolhida)")
+        self.force_ocr_var = BooleanVar(value=False)
+        self.merge_var = BooleanVar(value=False)
+        self.open_after_var = BooleanVar(value=False)
+        self.overwrite_var = BooleanVar(value=config.overwrite)
+        self.clean_var = BooleanVar(value=config.clean_headers_footers)
+        self.mask_var = BooleanVar(value=config.mask_data)
+
+        self._apply_theme(config.theme)
+        self._build()
+        self._restore_geometry(config.window_geometry)
+        self._enable_drag_drop()
+        self._refresh_hint()
+        self.window.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.window.after(80, self._pump_events)
+
+        problem = config_error()
+        if problem:
+            self.status_var.set(problem)
+        if initial_files:
+            self.add_paths(initial_files)
+
+    # ------------------------------------------------------------------ aparência
+
+    def _px(self, value: int) -> int:
+        return int(value * self.scale)
+
+    def _set_window_icon(self) -> None:
+        icon_path = resource_path("resources", "icon.ico")
+        if not icon_path.exists():
+            icon_path = Path(__file__).resolve().parent / "resources" / "icon.ico"
+        try:
+            if icon_path.exists():
+                self.window.iconbitmap(str(icon_path))
+        except Exception:
+            return
+
+    def _apply_theme(self, theme: str) -> None:
+        self.dark = theme == "escuro" or (theme not in ("claro", "escuro") and _system_is_dark())
+        style = ttk.Style(self.window)
+        try:
+            import sv_ttk
+
+            sv_ttk.set_theme("dark" if self.dark else "light", self.window)
+            self.accent_style = "Accent.TButton"
+        except Exception:
+            self.dark = False
+            self.accent_style = "TButton"
+            try:
+                style.theme_use("vista")
+            except Exception:
+                pass
+            style.configure(".", font=("Segoe UI", 10))
+        style.configure("Treeview", rowheight=self._px(28))
+        muted = "#9aa0a6" if self.dark else "#6b7280"
+        style.configure("Hint.TLabel", foreground=muted)
+        style.configure("Muted.TLabel", foreground=muted)
+        self._dark_titlebar()
+        if hasattr(self, "tree"):
+            self._configure_tags()
+
+    def _dark_titlebar(self) -> None:
+        try:
+            self.window.update_idletasks()
+            hwnd = ctypes.windll.user32.GetParent(self.window.winfo_id())
+            value = ctypes.c_int(1 if self.dark else 0)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(value), ctypes.sizeof(value))
+        except Exception:
+            pass
+
+    def _toggle_theme(self) -> None:
+        theme = "claro" if self.dark else "escuro"
+        save_setting("theme", theme)
+        self._apply_theme(theme)
+        self.theme_button.configure(text="Tema claro" if self.dark else "Tema escuro")
+
+    def _configure_tags(self) -> None:
+        self.tree.tag_configure("pronto", foreground="#81c784" if self.dark else "#2e7d32")
+        self.tree.tag_configure("erro", foreground="#ef9a9a" if self.dark else "#c62828")
+        self.tree.tag_configure("cancelado", foreground="#ffcc80" if self.dark else "#b26a00")
+
+    def _restore_geometry(self, geometry: str) -> None:
+        self.window.minsize(self._px(760), self._px(520))
+        if re.fullmatch(r"\d+x\d+[+-]\d+[+-]\d+", geometry or ""):
+            try:
+                self.window.geometry(geometry)
+                return
+            except Exception:
+                pass
+        self.window.geometry(f"{self._px(940)}x{self._px(640)}")
+
+    # ------------------------------------------------------------------ montagem
+
+    def _build(self) -> None:
+        pad = self._px(8)
+        root = ttk.Frame(self.window, padding=pad * 2)
+        root.pack(fill="both", expand=True)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+
+        # Linha 0: entrada de arquivos
+        top = ttk.Frame(root)
+        top.grid(row=0, column=0, sticky="ew")
+        self.add_button = ttk.Button(top, text="Adicionar arquivos…", command=self._choose_files)
+        self.add_button.pack(side="left")
+        self.add_folder_button = ttk.Button(top, text="Adicionar pasta…", command=self._choose_folder)
+        self.add_folder_button.pack(side="left", padx=(pad, 0))
+        self.remove_button = ttk.Button(top, text="Remover", command=self._remove_selected)
+        self.remove_button.pack(side="left", padx=(pad, 0))
+        self.clear_button = ttk.Button(top, text="Limpar lista", command=self._clear)
+        self.clear_button.pack(side="left", padx=(pad, 0))
+        self.theme_button = ttk.Button(
+            top, text="Tema claro" if self.dark else "Tema escuro", command=self._toggle_theme
+        )
+        self.theme_button.pack(side="right")
+
+        # Linha 1: lista
+        list_frame = ttk.Frame(root)
+        list_frame.grid(row=1, column=0, sticky="nsew", pady=(pad, pad))
+        list_frame.columnconfigure(0, weight=1)
+        list_frame.rowconfigure(0, weight=1)
+        columns = ("arquivo", "pasta", "tipo", "situacao", "tokens")
+        self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="extended")
+        for column, title, width, stretch in (
+            ("arquivo", "Arquivo", 300, True),
+            ("pasta", "Pasta", 200, True),
+            ("tipo", "Tipo", 80, False),
+            ("situacao", "Situação", 200, False),
+            ("tokens", "Tokens", 90, False),
+        ):
+            self.tree.heading(column, text=title, anchor="w")
+            self.tree.column(column, width=self._px(width), minwidth=self._px(60), anchor="w", stretch=stretch)
+        self.tree.grid(row=0, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(list_frame, orient="vertical", command=self.tree.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        self.tree.configure(yscrollcommand=scrollbar.set)
+        self._configure_tags()
+
+        self.hint = ttk.Label(
+            list_frame,
+            text="Arraste arquivos ou pastas para cá\n(ou clique para escolher)",
+            style="Hint.TLabel",
+            justify="center",
+            cursor="hand2",
+        )
+        self.hint.bind("<Button-1>", lambda event: self._choose_files())
+
+        self.tree.bind("<Delete>", lambda event: self._remove_selected())
+        self.tree.bind("<Double-1>", self._on_double_click)
+        self.tree.bind("<Return>", lambda event: self._open_selected())
+        self.tree.bind("<Button-3>", self._show_menu)
+        self.tree.bind("<Control-a>", lambda event: self.tree.selection_set(self.tree.get_children()))
+        self.tree.bind("<Alt-Up>", lambda event: self._move(-1))
+        self.tree.bind("<Alt-Down>", lambda event: self._move(1))
+        self.window.bind("<Control-v>", lambda event: self._paste_files())
+
+        self.menu = Menu(self.window, tearoff=False)
+        self.menu.add_command(label="Abrir o Markdown", command=self._open_selected)
+        self.menu.add_command(label="Mostrar na pasta", command=self._open_folder)
+        self.menu.add_command(label="Copiar o Markdown", command=self._copy_markdown)
+        self.menu.add_command(label="Copiar a mensagem de erro", command=self._copy_error)
+        self.menu.add_separator()
+        self.menu.add_command(label="Converter de novo", command=self._requeue_selected)
+        self.menu.add_command(label="Mover para cima  (Alt+↑)", command=lambda: self._move(-1))
+        self.menu.add_command(label="Mover para baixo  (Alt+↓)", command=lambda: self._move(1))
+        self.menu.add_separator()
+        self.menu.add_command(label="Remover da lista  (Delete)", command=self._remove_selected)
+
+        # Linha 2: destino
+        destination = ttk.Frame(root)
+        destination.grid(row=2, column=0, sticky="ew")
+        destination.columnconfigure(3, weight=1)
+        ttk.Label(destination, text="Salvar:").grid(row=0, column=0, sticky="w", padx=(0, pad))
+        ttk.Radiobutton(
+            destination, text="ao lado do arquivo original", value="origem",
+            variable=self.destination_mode, command=self._destination_changed,
+        ).grid(row=0, column=1, sticky="w")
+        ttk.Radiobutton(
+            destination, text="nesta pasta:", value="pasta",
+            variable=self.destination_mode, command=self._destination_changed,
+        ).grid(row=0, column=2, sticky="w", padx=(pad * 2, pad))
+        ttk.Label(destination, textvariable=self.destination_var, anchor="w", style="Muted.TLabel").grid(
+            row=0, column=3, sticky="ew"
+        )
+        ttk.Button(destination, text="Escolher…", command=self._choose_destination).grid(
+            row=0, column=4, sticky="e", padx=(pad, 0)
+        )
+
+        # Linha 3: opções
+        options = ttk.Frame(root)
+        options.grid(row=3, column=0, sticky="ew", pady=(pad, 0))
+        boxes = (
+            (0, 0, "Forçar OCR nos PDFs", self.force_ocr_var, None),
+            (0, 1, "Juntar tudo em um único .md", self.merge_var, None),
+            (0, 2, "Abrir ao terminar", self.open_after_var, None),
+            (1, 0, "Substituir o .md que já existir", self.overwrite_var,
+             lambda: save_setting("overwrite", self.overwrite_var.get())),
+            (1, 1, "Tirar cabeçalho e rodapé repetidos (PDF)", self.clean_var,
+             lambda: save_setting("clean_headers_footers", self.clean_var.get())),
+            (1, 2, "Mascarar CPF, CNPJ, e-mail e telefone", self.mask_var, self._mask_changed),
+        )
+        self.option_boxes = []
+        for row, column, text, variable, command in boxes:
+            box = ttk.Checkbutton(options, text=text, variable=variable)
+            if command:
+                box.configure(command=command)
+            box.grid(row=row, column=column, sticky="w", padx=(0, pad * 3), pady=(0, pad // 2))
+            self.option_boxes.append(box)
+
+        # Linha 4: andamento
+        progress = ttk.Frame(root)
+        progress.grid(row=4, column=0, sticky="ew", pady=(pad, 0))
+        progress.columnconfigure(1, weight=1)
+        self.bar = ttk.Progressbar(progress, mode="determinate", length=self._px(220))
+        self.bar.grid(row=0, column=0, sticky="w")
+        ttk.Label(progress, textvariable=self.progress_var, anchor="w").grid(
+            row=0, column=1, sticky="ew", padx=(pad, pad)
+        )
+        self.cancel_button = ttk.Button(progress, text="Cancelar", command=self._cancel, state="disabled")
+        self.cancel_button.grid(row=0, column=2, sticky="e")
+
+        # Linha 5: ações
+        ttk.Separator(root).grid(row=5, column=0, sticky="ew", pady=pad)
+        actions = ttk.Frame(root)
+        actions.grid(row=6, column=0, sticky="ew")
+        ttk.Button(actions, text="Copiar Markdown", command=self._copy_markdown).pack(side="left")
+        ttk.Button(actions, text="Mostrar na pasta", command=self._open_folder).pack(side="left", padx=(pad, 0))
+        self.convert_button = ttk.Button(
+            actions, text="Converter", style=self.accent_style, command=self.start, width=18
+        )
+        self.convert_button.pack(side="right")
+
+        # Linha 7: mensagem
+        self.status_label = ttk.Label(root, textvariable=self.status_var, anchor="w", style="Muted.TLabel")
+        self.status_label.grid(row=7, column=0, sticky="ew", pady=(pad, 0))
+        root.bind(
+            "<Configure>",
+            lambda event: self.status_label.configure(wraplength=max(200, event.width - pad * 4)),
+        )
+
+    def _refresh_hint(self) -> None:
+        if self.items:
+            self.hint.place_forget()
+        else:
+            self.hint.place(relx=0.5, rely=0.55, anchor="center")
+
+    # ------------------------------------------------------------------ arrastar e colar
+
+    def _enable_drag_drop(self) -> None:
+        if self._enable_tkinterdnd2():
+            return
+        self._enable_windnd()
+
+    def _enable_tkinterdnd2(self) -> bool:
+        try:
+            from tkinterdnd2 import DND_FILES
+        except Exception:
+            return False
+
+        def dropped(event: object) -> None:
+            data = getattr(event, "data", "")
+            self.add_paths(self.window.tk.splitlist(data))
+
+        try:
+            for widget in (self.window, self.tree, self.hint):
+                widget.drop_target_register(DND_FILES)  # type: ignore[attr-defined]
+                widget.dnd_bind("<<Drop>>", dropped)  # type: ignore[attr-defined]
+            return True
+        except Exception:
+            return False
+
+    def _enable_windnd(self) -> None:
+        try:
+            import windnd
+        except Exception:
+            self.status_var.set("Arrastar arquivos está indisponível; use o botão Adicionar.")
+            return
+
+        def dropped(files: list[bytes | str]) -> None:
+            self.add_paths([_decode_drop_path(item) for item in files])
+
+        try:
+            self.window.update_idletasks()
+            windnd.hook_dropfiles(self.window, func=dropped, force_unicode=True)
+        except Exception:
+            self.status_var.set("Arrastar arquivos está indisponível; use o botão Adicionar.")
+
+    def _paste_files(self) -> None:
+        """Ctrl+V: arquivos copiados no Explorer (ou um caminho copiado como texto)."""
+        paths: list[str] = []
+        try:
+            import win32clipboard
+            import win32con
+
+            win32clipboard.OpenClipboard()
+            try:
+                if win32clipboard.IsClipboardFormatAvailable(win32con.CF_HDROP):
+                    paths = list(win32clipboard.GetClipboardData(win32con.CF_HDROP))
+            finally:
+                win32clipboard.CloseClipboard()
+        except Exception:
+            paths = []
+        if not paths:
+            try:
+                text = self.window.clipboard_get()
+                paths = [line.strip().strip('"') for line in text.splitlines() if line.strip()][:500]
+                paths = [path for path in paths if len(path) < 400 and Path(path).exists()]
+            except Exception:
+                paths = []
+        if paths:
+            self.add_paths(paths)
+        else:
+            self.status_var.set("Não há arquivos na área de transferência para colar.")
+
+    # ------------------------------------------------------------------ lista
+
+    @property
+    def running(self) -> bool:
+        return self.worker is not None and self.worker.is_alive()
+
+    def _choose_files(self) -> None:
+        if self.running:
+            return
+        selected = filedialog.askopenfilenames(title="Escolha os arquivos", filetypes=DIALOG_FILETYPES)
+        if selected:
+            self.add_paths(selected)
+
+    def _choose_folder(self) -> None:
+        if self.running:
+            return
+        selected = filedialog.askdirectory(title="Escolha a pasta (as subpastas também entram)")
+        if selected:
+            self.add_paths([selected])
+
+    def add_paths(self, paths: Iterable[str | Path]) -> None:
+        if self.running:
+            self.status_var.set("Aguarde a conversão terminar para adicionar mais arquivos.")
+            return
+        files: list[Path] = []
+        unsupported = 0
+        for raw in paths:
+            path = Path(str(raw))
+            try:
+                if path.is_dir():
+                    files.extend(sorted(p for p in path.rglob("*") if p.is_file() and is_supported(p)))
+                elif path.is_file():
+                    if is_supported(path):
+                        files.append(path)
+                    else:
+                        unsupported += 1
+            except OSError:
+                unsupported += 1
+        if len(files) > FOLDER_CONFIRM_LIMIT and not messagebox.askyesno(
+            "Muitos arquivos", f"Foram encontrados {len(files)} arquivos. Adicionar todos à lista?"
+        ):
+            return
+
+        existing = {item.path for item in self.items.values()}
+        added = repeated = 0
+        for path in files:
+            if path in existing:
+                repeated += 1
+                continue
+            existing.add(path)
+            item = Item(path=path)
+            iid = self.tree.insert("", "end", values=self._row(item))
+            self.items[iid] = item
+            added += 1
+
+        parts = [f"{added} arquivo(s) adicionado(s)"]
+        if unsupported:
+            parts.append(f"{unsupported} ignorado(s) por formato não suportado")
+        if repeated:
+            parts.append(f"{repeated} já estava(m) na lista")
+        self.status_var.set("; ".join(parts) + ".")
+        self._refresh_hint()
+
+    def _row(self, item: Item) -> tuple[str, str, str, str, str]:
+        situation = STATUS_TEXT[item.status]
+        if item.status == "erro" and item.error:
+            situation = f"Erro: {item.error.splitlines()[0]}"
+        elif item.note:
+            situation = f"{situation} ({item.note})" if item.status == "pronto" else item.note
+        tokens = format_tokens(item.tokens) if item.tokens else ""
+        kind = TYPE_LABELS.get(detect_file_type(item.path), "?")
+        return (item.path.name, str(item.path.parent), kind, situation, tokens)
+
+    def _update_row(self, iid: str) -> None:
+        item = self.items.get(iid)
+        if item is None or not self.tree.exists(iid):
+            return
+        tag = item.status if item.status in ("pronto", "erro", "cancelado") else ""
+        self.tree.item(iid, values=self._row(item), tags=(tag,) if tag else ())
+
+    def _remove_selected(self) -> None:
+        if self.running:
+            return
+        for iid in self.tree.selection():
+            self.tree.delete(iid)
+            self.items.pop(iid, None)
+        self._refresh_hint()
+
+    def _clear(self) -> None:
+        if self.running:
+            return
+        self.tree.delete(*self.tree.get_children())
+        self.items.clear()
+        self._refresh_hint()
+        self.status_var.set("Lista vazia. Arraste arquivos ou pastas, ou use Adicionar.")
+
+    def _move(self, step: int) -> str:
+        if self.running:
+            return "break"
+        selection = [iid for iid in self.tree.get_children() if iid in self.tree.selection()]
+        if step > 0:
+            selection.reverse()
+        total = len(self.tree.get_children())
+        for iid in selection:
+            index = self.tree.index(iid) + step
+            if 0 <= index < total:
+                self.tree.move(iid, "", index)
+        return "break"
+
+    def _requeue_selected(self) -> None:
+        if self.running:
+            return
+        for iid in self.tree.selection():
+            item = self.items[iid]
+            item.status, item.error, item.note = "fila", "", ""
+            self._update_row(iid)
+
+    def _show_menu(self, event: object) -> None:
+        iid = self.tree.identify_row(getattr(event, "y", 0))
+        if not iid:
+            return
+        if iid not in self.tree.selection():
+            self.tree.selection_set(iid)
+        item = self.items[iid]
+        has_output = item.output is not None and item.output.exists()
+        for index in (0, 1, 2):
+            self.menu.entryconfigure(index, state="normal" if has_output else "disabled")
+        self.menu.entryconfigure(3, state="normal" if item.error else "disabled")
+        self.menu.tk_popup(getattr(event, "x_root", 0), getattr(event, "y_root", 0))
+
+    def _on_double_click(self, event: object) -> None:
+        iid = self.tree.identify_row(getattr(event, "y", 0))
+        if not iid:
+            return
+        item = self.items[iid]
+        if item.status == "erro":
+            messagebox.showerror(
+                "Erro na conversão",
+                f"{item.path.name}\n\n{item.error}\n\nOs detalhes ficam em logs\\app.log.",
+            )
+        else:
+            self._open_selected()
+
+    # ------------------------------------------------------------------ destino e opções
+
+    def _destination_changed(self) -> None:
+        if self.destination_mode.get() == "origem":
+            save_output_dir("")
+            self.status_var.set(
+                "Cada Markdown será salvo ao lado do arquivo original "
+                "(vale também para o atalho Ctrl+Alt+M e o botão direito)."
+            )
+        elif self.destination_dir:
+            save_output_dir(self.destination_dir)
+        else:
+            self._choose_destination()
+
+    def _choose_destination(self) -> None:
+        selected = filedialog.askdirectory(
+            title="Escolha a pasta para salvar os Markdown",
+            initialdir=self.destination_dir or str(Path.home()),
+        )
+        if selected:
+            self.destination_dir = str(Path(selected))
+            self.destination_var.set(self.destination_dir)
+            self.destination_mode.set("pasta")
+            save_output_dir(self.destination_dir)
+            self.status_var.set(
+                "Destino salvo. Vale também para o atalho Ctrl+Alt+M e para o botão direito do Explorer."
+            )
+        elif not self.destination_dir:
+            self.destination_mode.set("origem")
+
+    def _output_dir(self) -> str:
+        return self.destination_dir if self.destination_mode.get() == "pasta" else ""
+
+    def _mask_changed(self) -> None:
+        enabled = self.mask_var.get()
+        save_setting("mask_data", enabled)
+        if enabled:
+            messagebox.showinfo(
+                "Mascarar dados: confira o resultado",
+                "Esta opção troca por [CPF], [CNPJ], [E-MAIL] e [TELEFONE] apenas os dados escritos "
+                "com a pontuação usual.\n\n"
+                "Ela NÃO encontra nomes sozinha, nem RG, endereço, conta bancária ou CPF sem pontos. "
+                "Para trocar nomes, liste-os em \"mask_names\" no config.json "
+                "(ex.: \"Fulano de Tal\": \"AUTOR\").\n\n"
+                "Leia o Markdown antes de enviar a uma IA: a opção reduz a exposição, não garante o sigilo.",
+            )
+
+    # ------------------------------------------------------------------ conversão
+
+    def start(self, merged_path: Path | None = None) -> None:
+        """Converte a lista. `merged_path` só é passado por testes; na janela ele é perguntado."""
+        if self.running:
+            return
+        order = list(self.tree.get_children())
+        if not order:
+            messagebox.showwarning("Lista vazia", "Adicione um ou mais arquivos para converter.")
+            return
+
+        output_dir = self._output_dir()
+        if self.merge_var.get():
+            if merged_path is None:
+                first = self.items[order[0]].path
+                chosen = filedialog.asksaveasfilename(
+                    title="Salvar o Markdown reunido como",
+                    initialdir=output_dir or str(first.parent),
+                    initialfile=f"{first.parent.name or 'documentos'} - reunido.md",
+                    defaultextension=".md",
+                    filetypes=[("Markdown", "*.md")],
+                )
+                if not chosen:
+                    return
+                merged_path = Path(chosen)
+            targets = order
+        else:
+            merged_path = None
+            targets = [iid for iid in order if self.items[iid].status != "pronto"]
+            if not targets:
+                if not messagebox.askyesno(
+                    "Tudo já foi convertido",
+                    "Todos os arquivos da lista já foram convertidos.\n\nConverter todos de novo?",
+                ):
+                    return
+                targets = order
+
+        for iid in targets:
+            item = self.items[iid]
+            item.status, item.error, item.note = "fila", "", ""
+            self._update_row(iid)
+
+        config = load_config()
+        jobs = [(iid, self.items[iid].path) for iid in targets]
+        force_ocr = self.force_ocr_var.get()
+        open_after = self.open_after_var.get()
+        self.cancel = threading.Event()
+        self.merged_tokens = 0
+        self._set_running(True, len(jobs))
+
+        def post(action: Callable[[], None]) -> None:
+            self.events.put(action)
+
+        def worker() -> None:
+            converted: list[Converted] = []
+            outputs: list[Path] = []
+            taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
+            errors = 0
+            cancelled = False
+            for number, (iid, path) in enumerate(jobs, 1):
+                if self.cancel.is_set():
+                    cancelled = True
+                    break
+                post(lambda i=iid, n=number, p=path: self._job_started(i, n, len(jobs), p))
+                try:
+                    mode = "pdf_ocr" if force_ocr and path.suffix.lower() == ".pdf" else "auto"
+                    result = convert_text(
+                        path, mode, config=config, cancel=self.cancel,
+                        progress=lambda message: post(lambda m=message: self._job_detail(m)),
+                    )
+                    output = None
+                    if merged_path is None:
+                        output = save_markdown(result.source, result.markdown, output_dir, config=config, taken=taken)
+                        outputs.append(output)
+                    else:
+                        converted.append(result)
+                    post(lambda i=iid, r=result, o=output: self._job_done(i, r, o))
+                except ConversionCancelled:
+                    cancelled = True
+                    post(lambda i=iid: self._job_failed(i, "", cancelled=True))
+                    break
+                except Exception as exc:
+                    errors += 1
+                    self.logger.exception("Falha ao converter %s", path)
+                    post(lambda i=iid, e=str(exc) or type(exc).__name__: self._job_failed(i, e))
+                post(lambda n=number: self.bar.configure(value=n))
+
+            if merged_path is not None and converted and not cancelled:
+                try:
+                    text = merge_documents(converted, merged_path.stem, config.mask_data)
+                    write_markdown(merged_path, text)
+                    outputs.append(merged_path)
+                    post(lambda t=estimate_tokens(text): self._merge_done(jobs, merged_path, t))
+                except Exception as exc:
+                    errors += 1
+                    self.logger.exception("Falha ao gravar o Markdown reunido %s", merged_path)
+                    post(lambda e=str(exc): messagebox.showerror("Falha ao gravar o arquivo reunido", e))
+            post(lambda: self._finish(outputs, errors, cancelled, open_after, merged_path is not None))
+
+        self.worker = threading.Thread(target=worker, daemon=True)
+        self.worker.start()
+
+    def _pump_events(self) -> None:
+        """Aplica na janela o que a thread de conversão pediu (o Tk só aceita a thread principal)."""
+        try:
+            while True:
+                self.events.get_nowait()()
+        except queue.Empty:
+            pass
+        except Exception:
+            self.logger.exception("Falha ao atualizar a janela")
+        if self.running:
+            elapsed = int(time.monotonic() - self.started_at)
+            self.progress_var.set(f"{self.progress_text}  ·  {elapsed // 60:02d}:{elapsed % 60:02d}")
+        if not self.closing:
+            self.window.after(80, self._pump_events)
+
+    def _set_running(self, running: bool, total: int = 0) -> None:
+        state = "disabled" if running else "normal"
+        for widget in (self.add_button, self.add_folder_button, self.remove_button, self.clear_button,
+                       self.convert_button, *self.option_boxes):
+            widget.configure(state=state)
+        self.cancel_button.configure(state="normal" if running else "disabled", text="Cancelar")
+        if running:
+            self.started_at = time.monotonic()
+            self.progress_text = "Preparando…"
+            self.bar.configure(maximum=max(total, 1), value=0)
+            self.status_var.set("Convertendo… A janela continua livre; use Cancelar para interromper.")
+
+    def _job_started(self, iid: str, number: int, total: int, path: Path) -> None:
+        self.current_iid = iid
+        self.current_label = f"{number}/{total}  ·  {path.name}"
+        self.progress_text = self.current_label
+        item = self.items.get(iid)
+        if item:
+            item.status, item.note = "convertendo", ""
+            self._update_row(iid)
+            self.tree.see(iid)
+
+    def _job_detail(self, message: str) -> None:
+        self.progress_text = f"{self.current_label}  ·  {message}"
+        item = self.items.get(self.current_iid)
+        if item and item.status == "convertendo":
+            item.note = message
+            self._update_row(self.current_iid)
+
+    def _job_done(self, iid: str, result: Converted, output: Path | None) -> None:
+        item = self.items.get(iid)
+        if not item:
+            return
+        item.status, item.error = "pronto", ""
+        item.output, item.tokens = output, result.tokens
+        notes = []
+        if result.used_ocr:
+            notes.append("OCR")
+        if result.pages:
+            notes.append(f"{result.pages} pág.")
+        if result.masked:
+            notes.append(f"{result.masked} dado(s) mascarado(s)")
+        item.note = ", ".join(notes)
+        if output:
+            self.last_output = output
+        self._update_row(iid)
+
+    def _job_failed(self, iid: str, error: str, cancelled: bool = False) -> None:
+        item = self.items.get(iid)
+        if not item:
+            return
+        item.status, item.error, item.note = ("cancelado" if cancelled else "erro"), error, ""
+        self._update_row(iid)
+
+    def _merge_done(self, jobs: list[tuple[str, Path]], merged_path: Path, tokens: int) -> None:
+        self.last_output = merged_path
+        self.merged_tokens = tokens
+        for iid, _ in jobs:
+            item = self.items.get(iid)
+            if item and item.status == "pronto":
+                item.output = merged_path
+
+    def _finish(self, outputs: list[Path], errors: int, cancelled: bool, open_after: bool, merged: bool) -> None:
+        self._set_running(False)
+        elapsed = int(time.monotonic() - self.started_at)
+        self.progress_var.set(f"Tempo: {elapsed // 60:02d}:{elapsed % 60:02d}")
+        done = [item for item in self.items.values() if item.status == "pronto"]
+        if merged and outputs:
+            summary = (
+                f"Reunido em {outputs[-1].name}: {len(done)} documento(s), "
+                f"{format_tokens(self.merged_tokens)} tokens."
+            )
+        else:
+            total = sum(item.tokens for item in done)
+            summary = f"{len(outputs)} arquivo(s) convertido(s). A lista soma {format_tokens(total)} tokens."
+        if cancelled:
+            summary = "Conversão cancelada. " + summary
+        if errors:
+            summary += (
+                f" {errors} com erro: veja a coluna Situação (duplo clique mostra a mensagem; "
+                "detalhes em logs\\app.log)."
+            )
+        self.status_var.set(summary)
+        if not cancelled:
+            self.bar.configure(value=self.bar.cget("maximum"))
+        if self.closing:
+            return
+        self.window.bell()
+        if open_after and outputs and not cancelled:
+            try:
+                if len(outputs) == 1:
+                    os.startfile(outputs[0])  # type: ignore[attr-defined]
+                else:
+                    reveal_in_folder(outputs[-1])
+            except OSError:
+                pass
+
+    def _cancel(self) -> None:
+        if self.running:
+            self.cancel.set()
+            self.cancel_button.configure(state="disabled", text="Cancelando…")
+            self.status_var.set("Cancelando… o arquivo em andamento será interrompido.")
+
+    # ------------------------------------------------------------------ resultado
+
+    def _outputs_of(self, iids: Iterable[str]) -> list[Path]:
+        found: list[Path] = []
+        for iid in iids:
+            output = self.items[iid].output
+            if output is not None and output.exists() and output not in found:
+                found.append(output)
+        return found
+
+    def _selected_outputs(self) -> list[Path]:
+        """Saídas dos itens selecionados; sem seleção (ou sem saída nela), de toda a lista."""
+        return self._outputs_of(self.tree.selection()) or self._outputs_of(self.tree.get_children())
+
+    def _open_selected(self) -> None:
+        outputs = self._selected_outputs()
+        if not outputs:
+            self.status_var.set("Nenhum Markdown gerado ainda para abrir.")
+            return
+        for output in outputs[:5]:  # no máximo 5 de uma vez, para não abrir dezenas de janelas
+            try:
+                os.startfile(output)  # type: ignore[attr-defined]
+            except OSError as exc:
+                self.status_var.set(f"Não foi possível abrir {output.name}: {exc}")
+
+    def _open_folder(self) -> None:
+        selected = self._outputs_of(self.tree.selection())
+        if selected:
+            target: Path | None = selected[0]
+        elif self.last_output is not None and self.last_output.exists():
+            target = self.last_output
+        else:
+            everything = self._outputs_of(self.tree.get_children())
+            target = everything[-1] if everything else None
+        if target is None:
+            self.status_var.set("Nenhum Markdown gerado ainda.")
+            return
+        reveal_in_folder(target)
+
+    def _copy_markdown(self) -> None:
+        outputs = self._selected_outputs()
+        if not outputs:
+            self.status_var.set("Nenhum Markdown gerado ainda para copiar. Converta primeiro.")
+            return
+        try:
+            texts = [output.read_text(encoding="utf-8") for output in outputs]
+        except OSError as exc:
+            self.status_var.set(f"Não foi possível ler o Markdown: {exc}")
+            return
+        text = "\n\n---\n\n".join(text.strip() for text in texts) + "\n"
+        self._to_clipboard(text)
+        message = (
+            f"Markdown copiado: {len(outputs)} arquivo(s), {format_tokens(estimate_tokens(text))} tokens. "
+            "Cole na IA com Ctrl+V."
+        )
+        if len(text) > CLIPBOARD_WARN_CHARS:
+            message += " O texto é muito grande; se a IA recusar, anexe o arquivo .md."
+        self.status_var.set(message)
+
+    def _copy_error(self) -> None:
+        errors = [
+            f"{self.items[iid].path}: {self.items[iid].error}"
+            for iid in self.tree.selection()
+            if self.items[iid].error
+        ]
+        if errors:
+            self._to_clipboard("\n".join(errors))
+            self.status_var.set("Mensagem de erro copiada.")
+
+    def _to_clipboard(self, text: str) -> None:
+        try:
+            import pyperclip
+
+            pyperclip.copy(text)  # continua na área de transferência depois de fechar a janela
+        except Exception:
+            self.window.clipboard_clear()
+            self.window.clipboard_append(text)
+            self.window.update()
+
+    # ------------------------------------------------------------------ fechar
+
+    def _on_close(self) -> None:
+        if self.running:
+            if not messagebox.askyesno(
+                "Conversão em andamento",
+                "Há uma conversão em andamento.\n\nCancelar a conversão e fechar?",
+            ):
+                return
+            self.cancel.set()
+            self.closing = True
+            self.status_var.set("Encerrando a conversão…")
+            self._wait_and_close(time.monotonic() + 10)
+            return
+        self._close()
+
+    def _wait_and_close(self, deadline: float) -> None:
+        # Espera a thread encerrar o OCRmyPDF, para ele não ficar rodando sozinho.
+        if self.running and time.monotonic() < deadline:
+            self.window.after(150, lambda: self._wait_and_close(deadline))
+        else:
+            self._close()
+
+    def _close(self) -> None:
+        self.closing = True
+        try:
+            if self.window.state() == "normal":
+                save_setting("window_geometry", self.window.geometry())
+        except Exception:
+            pass
+        self.window.destroy()
 
 
 def _decode_drop_path(value: bytes | str) -> str:
@@ -218,115 +957,3 @@ def _decode_drop_path(value: bytes | str) -> str:
         except UnicodeDecodeError:
             continue
     return value.decode(errors="ignore")
-
-
-def _choose_files(file_list: Listbox) -> None:
-    selected = filedialog.askopenfilenames(
-        title="Escolha os arquivos",
-        filetypes=SUPPORTED_FILETYPES,
-    )
-    _add_paths(file_list, selected)
-
-
-def _destination_label(output_dir: str) -> str:
-    return output_dir if output_dir else "Pasta do arquivo de origem (padrão)"
-
-
-def _choose_destination(destination_var: StringVar) -> None:
-    current_dir = load_config().output_dir
-    selected = filedialog.askdirectory(
-        title="Escolha a pasta para salvar os Markdown",
-        initialdir=current_dir or str(Path.home()),
-    )
-    if selected:
-        save_output_dir(selected)
-        destination_var.set(_destination_label(selected))
-
-
-def _reset_destination(destination_var: StringVar) -> None:
-    save_output_dir("")
-    destination_var.set(_destination_label(""))
-
-
-def _add_paths(file_list: Listbox, paths: list[str] | tuple[str, ...]) -> None:
-    existing = set(file_list.get(0, END))
-    for path in paths:
-        normalized = str(Path(path))
-        if normalized not in existing and Path(normalized).is_file():
-            file_list.insert(END, normalized)
-            existing.add(normalized)
-
-
-def _remove_selected(file_list: Listbox) -> None:
-    for index in reversed(file_list.curselection()):
-        file_list.delete(index)
-
-
-def _convert_async(
-    convert_file: ConversionFn,
-    file_list: Listbox,
-    mode_var: StringVar,
-    output_dir: str,
-    open_after_var: BooleanVar,
-    status_var: StringVar,
-    output_var: StringVar,
-    last_outputs: list[Path],
-    convert_button: ttk.Button,
-    window: Tk,
-) -> None:
-    input_paths = list(file_list.get(0, END))
-    mode = MODE_LABELS[mode_var.get()]
-    open_after = open_after_var.get()
-    if not input_paths:
-        messagebox.showwarning("Arquivo necessario", "Adicione um ou mais arquivos para converter.")
-        return
-
-    convert_button.state(["disabled"])
-    status_var.set("Convertendo...")
-    output_var.set("")
-    last_outputs.clear()
-
-    def worker() -> None:
-        outputs: list[Path] = []
-        errors: list[str] = []
-        total = len(input_paths)
-        for index, input_path in enumerate(input_paths, start=1):
-            window.after(0, lambda i=index, t=total: status_var.set(f"Convertendo {i}/{t}..."))
-            try:
-                output_path = convert_file(input_path, mode, output_dir)
-                outputs.append(output_path)
-                if open_after:
-                    os.startfile(output_path)  # type: ignore[attr-defined]
-            except Exception as exc:
-                errors.append(f"{Path(input_path).name}: {exc}")
-
-        def finish() -> None:
-            last_outputs.extend(outputs)
-            convert_button.state(["!disabled"])
-            if errors:
-                status_var.set(f"Concluido com {len(errors)} erro(s).")
-                output_var.set(_format_outputs(outputs))
-                messagebox.showerror("Falhas na conversao", "\n".join(errors[:8]))
-            else:
-                status_var.set(f"Concluido. {len(outputs)} arquivo(s) convertido(s).")
-                output_var.set(_format_outputs(outputs))
-                messagebox.showinfo("Markdown gerado", f"{len(outputs)} arquivo(s) convertido(s).")
-
-        window.after(0, finish)
-
-    threading.Thread(target=worker, daemon=True).start()
-
-
-def _format_outputs(outputs: list[Path]) -> str:
-    if not outputs:
-        return ""
-    if len(outputs) == 1:
-        return str(outputs[0])
-    return "\n".join(str(path) for path in outputs[-5:])
-
-
-def _open_output_folder(last_outputs: list[Path]) -> None:
-    if not last_outputs:
-        messagebox.showinfo("Sem arquivo", "Nenhum Markdown foi gerado ainda.")
-        return
-    os.startfile(last_outputs[-1].parent)  # type: ignore[attr-defined]
