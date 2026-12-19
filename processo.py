@@ -11,7 +11,7 @@ _SEPARATOR = re.compile(r"P[ÁA]GINA\s+DE\s+SEPARA[ÇC][ÃA]O\s*\(\s*Gerada\s+au
 _EVENT = re.compile(r"Sequ[êe]ncia\s+Evento\s*:\s*(\d+)", re.I)
 _EVENT_TITLE = re.compile(r"\bEvento\s+(\d+)\b")
 _KIND = re.compile(r"Tipo\s+(?:de\s+)?documento\s*:\s*(.+?)\s*(?:Evento\s*:|Data\s*:|$)", re.I)
-_DESCRIPTION = re.compile(r"Evento\s*:\s*(.+?)\s*(?:Data\s*:|Usu[áa]rio\s*:|$)", re.I)
+_DESCRIPTION = re.compile(r"Evento\s*:\s*(.+?)\s*(?:Data\s*:|Usu[áa]rio\s*:|Processo\s*:|Sequ[êe]ncia\s+Evento|$)", re.I)
 _DATE = re.compile(r"Data\s*:\s*(\d\d/\d\d/\d{4})", re.I)
 _CNJ = re.compile(r"\b\d{7}-\d\d\.\d{4}\.\d\.\d\d\.\d{4}\b")
 
