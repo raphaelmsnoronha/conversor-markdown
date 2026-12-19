@@ -1,6 +1,8 @@
 """Extração de texto digital e OCR por página de PDF."""
 from __future__ import annotations
 
+from collections import Counter
+
 import logging
 import os
 import re
@@ -151,6 +153,10 @@ def _words(text: str) -> list[str]:
     return re.findall(r"[^\W\d_]{3,}", text)
 
 
+def _numbers(text: str) -> Counter[str]:
+    return Counter(re.findall(r"\d+(?:[.,]\d+)*", unicodedata.normalize("NFKC", text)))
+
+
 def _repair_legacy_tables(text: str) -> str:
     def repair(match: re.Match[str]) -> str:
         columns = match[1].split("|")
@@ -208,14 +214,21 @@ def _markdown_pages(
         raw = _raw_pages(document, indexes, cancel)
         raw_words = {index: _words(text) for index, text in raw.items()}
 
+        raw_numbers = {index: _numbers(text) for index, text in raw.items()}
+
         def recall(index: int, text: str) -> float:
             found = set(_words(text))
-            return sum(word in found for word in raw_words[index]) / max(1, len(raw_words[index]))
+            words = sum(word in found for word in raw_words[index]) / max(1, len(raw_words[index])) \
+                if raw_words[index] else 1.0
+            # Valor que some é pior que palavra: cada ocorrência conta, e faltar 2% já reprova.
+            total = sum(raw_numbers[index].values())
+            kept = total - sum((raw_numbers[index] - _numbers(text)).values())
+            return min(words, 1.0 if not total or kept >= 0.98 * total else kept / total * 0.9)
 
         if not layout:
             # O extrator às vezes descarta trechos (ou a página inteira); aí vale o texto simples.
             lost = [index for index in indexes
-                    if len(raw_words[index]) >= 20 and recall(index, pages[index]) < 0.9]
+                    if len(raw_words[index]) + len(raw_numbers[index]) >= 20 and recall(index, pages[index]) < 0.9]
             for index in lost:
                 pages[index] = raw[index]
             if lost:
@@ -230,7 +243,7 @@ def _markdown_pages(
         for index in indexes:
             # Uma tabela curta pode concentrar quase todo o conteúdo útil da página.
             minimum_words = 8 if re.search(r"^\|(?: *---+ *\|)+", pages[index], re.M) else 20
-            if len(raw_words[index]) >= minimum_words and recall(index, pages[index]) < 0.985:
+            if len(raw_words[index]) + len(raw_numbers[index]) >= minimum_words and recall(index, pages[index]) < 0.985:
                 weak.append(index)
         if weak:
             try:

@@ -47,6 +47,24 @@ class ProcessoTests(unittest.TestCase):
             self.assertIn("»", found[0]["trecho"])
             self.assertEqual(banco.buscar(bank, 'bateria" OR ('), [])
 
+class ValoresTests(unittest.TestCase):
+    def test_valor_que_some_reprova_a_pagina(self):
+        from unittest import mock
+        import pymupdf
+        import pymupdf4llm
+        from converters.pdf_converter import convert_pdf
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tabela.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page()
+                for row in range(30):
+                    page.insert_text((50, 60 + row * 15), f"parcela numero valor {1000 + row},{row:02d}")
+                doc.save(path)
+            semvalor = [{"text": "parcela numero valor " * 30}]
+            with mock.patch.object(pymupdf4llm, "to_markdown", return_value=semvalor):
+                md = convert_pdf(path, AppConfig()).markdown
+            self.assertIn("1029,29", md)
+
 
 if __name__ == "__main__":
     unittest.main()
