@@ -29,7 +29,8 @@ def write_unique_markdown(
         index = 0
         while True:
             check_cancel(cancel)
-            if candidate not in used:
+            # Entrada .md: nunca sobrescrever o próprio original.
+            if candidate not in used and candidate != source.resolve():
                 try:
                     if index == 0 and config.overwrite:
                         os.replace(temporary, candidate)

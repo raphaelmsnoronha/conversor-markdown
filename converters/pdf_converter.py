@@ -17,7 +17,7 @@ import fitz
 from PIL import Image, ImageDraw
 
 from config import AppConfig
-from converters.common import ConversionResult, ProgressFn, check_cancel, report
+from converters.common import ConversionCancelled, ConversionResult, ProgressFn, check_cancel, report
 from converters.ocr import recognize_image, tessdata_env
 from converters.ocr_fix import fix_legal_ocr, legal_fix_warning
 from converters.processes import run_process
@@ -240,7 +240,8 @@ def _markdown_pages(
                 legacy = {}
             for index in weak:
                 recovered = legacy.get(index, "")
-                pages[index] = recovered if recall(index, recovered) > recall(index, pages[index]) else raw[index]
+                best = recall(index, recovered) >= max(0.9, recall(index, pages[index]))
+                pages[index] = recovered if best else raw[index]
             page_numbers = ", ".join(str(index + 1) for index in weak)
             warnings.append(f"Página(s) {page_numbers}: texto refeito por divergência do modo layout")
         return pages
@@ -288,7 +289,14 @@ def _internal_ocr(
 
     def read(image: Image.Image, above: list[str], below: list[str]) -> tuple[str, int]:
         with image:
-            text, changes = recognize_image(image, config, cancel=stop)
+            try:
+                text, changes = recognize_image(image, config, cancel=stop)
+            except ConversionCancelled:
+                raise
+            except (RuntimeError, ValueError, OSError, Image.DecompressionBombError):
+                # Uma página ruim não derruba o documento; o texto digital dela é mantido.
+                logger.warning("Falha no OCR de uma página.", exc_info=True)
+                text, changes = _OCR_FAILED, 0
         return "\n\n".join(part for part in ("\n".join(above), text.strip(), "\n".join(below)) if part), changes
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -298,7 +306,12 @@ def _internal_ocr(
                     check_cancel(cancel)
                     _remaining(deadline, config)
                     index, kind = job
-                    image, above, below = _render_page(document[index], kind, config)
+                    try:
+                        image, above, below = _render_page(document[index], kind, config)
+                    except (RuntimeError, ValueError, OSError, Image.DecompressionBombError):
+                        logger.warning("Falha ao preparar a página %d.", index + 1, exc_info=True)
+                        texts[index] = (_OCR_FAILED, 0)
+                        continue
                     if image.getextrema() == ((255, 255),) * 3:
                         image.close()
                         texts[index] = ("\n\n".join(above + below) or _BLANK_PAGE, 0)
@@ -311,12 +324,7 @@ def _internal_ocr(
                 _remaining(deadline, config)
                 for future in done:
                     index = pending.pop(future)
-                    try:
-                        texts[index] = future.result()
-                    except RuntimeError:
-                        # Uma página ruim não derruba o documento: fica marcada e avisada.
-                        logger.warning("Falha no OCR da página %d.", index + 1, exc_info=True)
-                        texts[index] = (_OCR_FAILED, 0)
+                    texts[index] = future.result()
                     report(progress, f"OCR: página {len(texts)} de {len(kinds)}")
             check_cancel(cancel)
             _remaining(deadline, config)
@@ -374,20 +382,22 @@ def _extract_pdf(
                             pages.pop(index, None)
                             fixes.pop(index, None)
             if fallback:
-                if method == "pdf-ocrmypdf":
-                    method = "pdf-ocrmypdf+interno"
-                    warnings.append(f"OCRmyPDF deixou {len(fallback)} página(s) com pouco texto; refeitas pelo OCR interno")
+                replaced = 0
                 for index, (text, count) in _internal_ocr(document, fallback, config, progress, cancel, deadline).items():
-                    if text == _OCR_FAILED and pages.get(index):
+                    if _OCR_FAILED in text and pages.get(index):
                         continue  # fica o texto do OCRmyPDF
                     if len(text) > len(pages.get(index, "")):
                         pages[index] = text
                         fixes[index] = count
+                        replaced += 1
+                if method == "pdf-ocrmypdf" and replaced:
+                    method = "pdf-ocrmypdf+interno"
+                    warnings.append(f"OCRmyPDF deixou {replaced} página(s) com pouco texto; refeitas pelo OCR interno")
             if mixed:
                 warnings.append(f"{mixed} página(s) escaneada(s) com carimbo em texto: OCR aplicado ao corpo")
-            failed = [index for index in ocr if pages.get(index) == _OCR_FAILED]
+            failed = [index for index in ocr if _OCR_FAILED in pages.get(index, "")]
             if failed:
-                if not any(text and text != _OCR_FAILED for text in pages.values()):
+                if not any(text and _OCR_FAILED not in text for text in pages.values()):
                     raise RuntimeError("O OCR falhou em todas as páginas do PDF.")
                 warnings.append("OCR falhou na(s) página(s) " + ", ".join(str(index + 1) for index in failed)
                                 + "; confira o original")
@@ -411,7 +421,7 @@ def _extract_pdf(
         failed_pages = tuple(
             index + 1
             for index in classes
-            if index not in blank and (not normalized[index].strip() or normalized[index] == _OCR_FAILED)
+            if index not in blank and (not normalized[index].strip() or _OCR_FAILED in normalized[index])
         )
         return normalized, method, warnings, failed_pages, blank
 

@@ -10,7 +10,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from tkinter import BooleanVar, Menu, StringVar, Tk, filedialog, messagebox, ttk
+from tkinter import BooleanVar, TclError, Menu, StringVar, Tk, filedialog, messagebox, ttk
 
 from config import APP_ID, APP_NAME, config_error, load_config, resource_path, save_setting
 from conversion import Converted, convert_text, merge_documents, save_markdown
@@ -416,7 +416,12 @@ class MainWindow:
 
         def dropped(event: object) -> None:
             data = getattr(event, "data", "")
-            self.add_paths(self.window.tk.splitlist(data))
+            try:
+                paths = self.window.tk.splitlist(data)
+            except TclError:
+                self.status_var.set("Não foi possível ler o que foi arrastado. Use Adicionar arquivos.")
+                return
+            self.add_paths(paths)
 
         try:
             for widget in (self.window, self.tree, self.hint):
@@ -493,14 +498,30 @@ class MainWindow:
         if self.running:
             self.status_var.set("Aguarde a conversão terminar para adicionar mais arquivos.")
             return
+        paths = [Path(str(raw)) for raw in paths]
+        folders = [path for path in paths if path.is_dir()]
+        if folders:
+            # Pasta grande ou na nuvem demora: a varredura não pode congelar a janela.
+            self.status_var.set("Lendo a pasta…")
+
+            def scan() -> None:
+                found: list[Path] = []
+                for folder in folders:
+                    try:
+                        found.extend(sorted(p for p in folder.rglob("*") if p.is_file() and is_supported(p)))
+                    except OSError:
+                        self.logger.warning("Não foi possível ler uma pasta.")
+                others = [path for path in paths if path not in folders]
+                self.events.put(lambda: self.add_paths(others + found))
+
+            threading.Thread(target=scan, daemon=True).start()
+            return
         files: list[Path] = []
         unsupported = 0
         for raw in paths:
             path = Path(str(raw))
             try:
-                if path.is_dir():
-                    files.extend(sorted(p for p in path.rglob("*") if p.is_file() and is_supported(p)))
-                elif path.is_file():
+                if path.is_file():
                     if is_supported(path):
                         files.append(path)
                     else:
@@ -1001,7 +1022,7 @@ class MainWindow:
                 elif merged:
                     self._job_failed(iid, "O reunido precisa de todos os documentos convertidos.")
                     errors += 1
-        self._set_running(False)
+        self._set_running(False)  # antes do resumo: erro adiante não pode travar os botões
         elapsed = int(time.monotonic() - self.started_at)
         self.progress_var.set(f"Tempo: {elapsed // 60:02d}:{elapsed % 60:02d}")
         ready = [item for item in self.items.values() if item.status == "pronto"]
@@ -1091,7 +1112,7 @@ class MainWindow:
             return
         try:
             texts = [output.read_text(encoding="utf-8") for output in outputs]
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             self.status_var.set(f"Não foi possível ler o Markdown: {exc}")
             return
         text = "\n\n---\n\n".join(text.strip() for text in texts) + "\n"

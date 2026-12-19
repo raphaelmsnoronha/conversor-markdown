@@ -39,8 +39,8 @@ def _clean_html(html: str) -> str:
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup(["script", "style", "meta", "link", "noscript", "title"]):
         tag.decompose()
-    body = soup.body
-    return str(body if body else soup)
+    bodies = soup.find_all("body")  # MHTML junta várias páginas: nenhuma pode sumir
+    return "\n".join(str(body) for body in bodies) if bodies else str(soup)
 
 
 def _read_html_file(path: Path) -> str:
@@ -67,7 +67,10 @@ def _read_mhtml_file(path: Path) -> str:
             html_parts.append(str(content))
             continue
         charset = part.get_content_charset() or "utf-8"
-        html_parts.append(payload.decode(charset, errors="replace"))
+        try:
+            html_parts.append(payload.decode(charset, errors="replace"))
+        except LookupError:  # charset desconhecido
+            html_parts.append(payload.decode("utf-8", errors="replace"))
 
     if not html_parts:
         raise RuntimeError("Arquivo MHTML sem parte HTML legível.")

@@ -92,7 +92,10 @@ class _PrivacyFilter(logging.Filter):
         if record.args:
             record.args = _sanitize_arg(record.args)
         if record.exc_info and not record.exc_text:
-            formatted = "".join(traceback.format_exception(*record.exc_info)).rstrip("\r\n")
+            # A mensagem da exceção fica de fora: pode trazer o nome do documento sem caminho
+            # nem aspas, que nenhum padrão reconhece com segurança.
+            kind, _, trace = record.exc_info
+            formatted = "".join(traceback.format_tb(trace)) + kind.__name__
             record.exc_text = _sanitize_text(formatted)
             record.exc_info = None
         elif record.exc_text:

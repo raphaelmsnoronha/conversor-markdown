@@ -5,12 +5,14 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from config import AppConfig, load_config
 from converters.common import ConversionCancelled, ConversionResult, ProgressFn, check_cancel
+from converters.processes import run_process
 from errors import friendly_error
 from file_detector import detect_file_type
 from logger import setup_logger
@@ -95,10 +97,18 @@ def convert_text(
 
 def _read_text_file(source: Path) -> str:
     raw = source.read_bytes()
-    try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        return raw.decode("cp1252")
+    if raw.startswith((b"\xff\xfe\0\0", b"\0\0\xfe\xff")):
+        text = raw.decode("utf-32")
+    elif raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252")
+    if "\0" in text:
+        raise ValueError("O arquivo não é um texto legível. Salve-o como UTF-8 e tente de novo.")
+    return text
 
 
 def _find_pandoc() -> str | None:
@@ -126,25 +136,22 @@ def _convert_latex(source: Path, cancel: threading.Event | None = None) -> Conve
             "Pandoc não encontrado. Instale o Pandoc ou adicione-o ao PATH para converter arquivos .tex."
         )
     check_cancel(cancel)
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
-        proc = subprocess.run(
-            [pandoc, "--sandbox", "-f", "latex", "-t", "markdown"],
-            input=tex_content,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            creationflags=creationflags,
-        )
+        with tempfile.TemporaryDirectory() as tmp:
+            entrada, saida = Path(tmp) / "entrada.tex", Path(tmp) / "saida.md"
+            entrada.write_text(tex_content, encoding="utf-8")
+            # run_process observa o Cancelar enquanto o Pandoc trabalha.
+            code = run_process([pandoc, "--sandbox", "-f", "latex", "-t", "markdown",
+                                "-o", str(saida), str(entrada)], timeout=120, cancel=cancel)
+            markdown = saida.read_text(encoding="utf-8", errors="replace") if code == 0 else ""
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("A conversão do arquivo .tex pelo Pandoc excedeu o tempo limite.") from exc
     except OSError as exc:
         raise RuntimeError("Não foi possível executar o Pandoc para converter o arquivo .tex.") from exc
     check_cancel(cancel)
-    if proc.returncode != 0:
-        raise RuntimeError(f"O Pandoc falhou ao converter o arquivo .tex (código {proc.returncode}).")
-    return ConversionResult(markdown=proc.stdout, method="pandoc")
+    if code != 0:
+        raise RuntimeError(f"O Pandoc falhou ao converter o arquivo .tex (código {code}).")
+    return ConversionResult(markdown=markdown, method="pandoc")
 
 
 def _convert_source(
