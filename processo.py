@@ -13,6 +13,8 @@ _EVENT_TITLE = re.compile(r"\bEvento\s+(\d+)\b")
 _KIND = re.compile(r"Tipo\s+(?:de\s+)?documento\s*:\s*(.+?)\s*(?:Evento\s*:|Data\s*:|$)", re.I)
 _DESCRIPTION = re.compile(r"Evento\s*:\s*(.+?)\s*(?:Data\s*:|Usu[áa]rio\s*:|Processo\s*:|Sequ[êe]ncia\s+Evento|$)", re.I)
 _DATE = re.compile(r"Data\s*:\s*(\d\d/\d\d/\d{4})", re.I)
+_PJE = re.compile(r"^\[doc PJe (\d+) \| ([\d/]*) \| (.*)\]$", re.M)
+_PART_TOKENS = 20000  # peça maior que isso é gravada em partes
 _CNJ = re.compile(r"\b\d{7}-\d\d\.\d{4}\.\d\.\d\d\.\d{4}\b")
 
 
@@ -24,6 +26,7 @@ class Peca:
     pag_ini: int
     pag_fim: int
     texto: str
+    rotulo: str = "evento"  # no PJe é "id"
 
     @property
     def tokens(self) -> int:
@@ -62,9 +65,59 @@ def dividir(markdown: str) -> list[Peca]:
         current = Peca(int(event[1]) if event else 0, title,
                        date[1] if date else "", number + 1, number, page)
     if not found:
-        return []
+        return _dividir_pje(markdown, marks)
     pieces.append(current)
     return pieces
+
+
+def _dividir_pje(markdown: str, marks: list[re.Match[str]]) -> list[Peca]:
+    """Uma peça por marcador de documento do PJe; o que vem antes vira "Capa e início"."""
+    pieces = [Peca(0, "Capa e início", "", 1, 0, markdown[:marks[0].start()] if marks else markdown, "id")]
+    for position, mark in enumerate(marks):
+        number = int(mark[1] or mark[2])
+        end = marks[position + 1].start() if position + 1 < len(marks) else len(markdown)
+        page = markdown[mark.start():end]
+        start = _PJE.search(page)
+        if start:
+            title = start[3].strip() or _first_line(page[start.end():])
+            pieces.append(Peca(int(start[1]), title, start[2], number, number, page, "id"))
+        else:
+            pieces[-1].texto += page
+            pieces[-1].pag_fim = number
+    if len(pieces) == 1:
+        return []
+    if not pieces[0].pag_fim:  # o primeiro documento já começa na página 1
+        pieces[1].texto = pieces[0].texto + pieces[1].texto
+        del pieces[0]
+    return pieces
+
+
+def _first_line(text: str) -> str:
+    for line in text.splitlines():
+        line = re.sub(r"[*#|_>`]+", " ", line).strip()
+        if len(re.findall(r"[^\W\d_]", line)) >= 5:
+            return " ".join(line.split())[:60]
+    return "Sem descrição"
+
+
+def _parts(piece: Peca) -> list[Peca]:
+    """Divide por página a peça grande demais para uma leitura só."""
+    if piece.tokens <= _PART_TOKENS:
+        return [piece]
+    cuts = [mark.start() for mark in _PAGE.finditer(piece.texto)]
+    chunks = [piece.texto[a:b] for a, b in zip([0, *cuts[1:]], [*cuts[1:], len(piece.texto)])]
+    parts: list[Peca] = []
+    for chunk in chunks:
+        page = _PAGE.search(chunk)
+        number = int(page[1] or page[2]) if page else piece.pag_ini
+        if parts and len(parts[-1].texto) + len(chunk) <= _PART_TOKENS * 3.5:
+            parts[-1].texto += chunk
+            parts[-1].pag_fim = number
+        else:
+            parts.append(Peca(piece.evento, piece.descricao, piece.data, number, number, chunk, piece.rotulo))
+    for index, part in enumerate(parts, 1):
+        part.descricao = f"{piece.descricao} (parte {index} de {len(parts)})"
+    return parts
 
 
 def _safe(name: str) -> str:
@@ -84,9 +137,11 @@ def gravar(markdown: str, destino: Path) -> Path | None:
         except FileExistsError:
             number += 1
             folder = destino.with_name(f"{destino.name} ({number})")
+    pieces = [part for piece in pieces for part in _parts(piece)]
+    label = pieces[-1].rotulo
     rows = []
     for index, piece in enumerate(pieces, 1):
-        name = f"{index:03d} - evento {piece.evento} - {_safe(piece.descricao)}.md"
+        name = f"{index:03d} - {label} {piece.evento} - {_safe(piece.descricao)}.md"
         (folder / name).write_text(piece.texto.strip() + "\n", encoding="utf-8")
         pages = f"{piece.pag_ini}-{piece.pag_fim}" if piece.pag_fim > piece.pag_ini else str(piece.pag_ini)
         rows.append(f"| {name} | {piece.evento} | {piece.data} | {piece.descricao.replace('|', '/')} "
@@ -94,6 +149,6 @@ def gravar(markdown: str, destino: Path) -> Path | None:
     head = [f"# Índice do processo {numero_processo(markdown)}".rstrip(), "",
             f"{len(pieces)} peças, cerca de {sum(p.tokens for p in pieces)} tokens no total. "
             "Leia só as peças necessárias.", "",
-            "| Arquivo | Evento | Data | Descrição | Páginas | Tokens |", "|---|---|---|---|---|---|"]
+            f"| Arquivo | {label.capitalize()} | Data | Descrição | Páginas | Tokens |", "|---|---|---|---|---|---|"]
     (folder / "000 - INDICE.md").write_text("\n".join(head + rows) + "\n", encoding="utf-8")
     return folder

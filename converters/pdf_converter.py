@@ -439,6 +439,51 @@ def _extract_pdf(
         return normalized, method, warnings, failed_pages, blank
 
 
+_PJE_FOOTER = re.compile(r"Num\.\s*(\d+)\s*-\s*P[áa]g\.\s*\d+")
+_PJE_SIGNED = re.compile(r"Assinado eletronicamente por:.*?(\d\d/\d\d/\d{4})", re.S)
+
+
+def _pje_starts(path: Path, cancel: threading.Event | None) -> dict[int, str]:
+    """Página em que começa cada documento do PJe -> marcador com id, data e título."""
+    import pymupdf
+
+    starts: dict[int, str] = {}
+    ids: set[str] = set()
+    current = ""
+    with pymupdf.open(path) as document:
+        titles: dict[int, str] = {}
+        for _, title, page_number in document.get_toc():
+            titles.setdefault(page_number - 1, " ".join(title.split()))
+        for index, page in enumerate(document):
+            check_cancel(cancel)
+            area = pymupdf.Rect(0, page.rect.height * 0.85, page.rect.width, page.rect.height)
+            footer = page.get_text(clip=area)
+            found = _PJE_FOOTER.findall(footer)
+            if not found or found[-1] == current:
+                continue
+            current = found[-1]
+            ids.add(current)
+            signed = _PJE_SIGNED.search(footer)
+            title = titles.get(index, "").replace("|", "/").replace("]", ")")
+            starts[index] = f"[doc PJe {current} | {signed[1] if signed else ''} | {title}]"
+    return starts if len(ids) > 1 else {}
+
+
+def _page_notes(path: Path, cancel: threading.Event | None) -> dict[int, list[str]]:
+    """Comentários (balões e marcações) que não fazem parte do texto da página."""
+    import pymupdf
+
+    notes: dict[int, list[str]] = {}
+    with pymupdf.open(path) as document:
+        for index, page in enumerate(document):
+            check_cancel(cancel)
+            found = [" ".join((annot.info.get("content") or "").split()) for annot in page.annots()
+                     if annot.type[1] != "FreeText"]  # a caixa de texto já sai no corpo
+            if found := [note for note in found if note]:
+                notes[index] = found
+    return notes
+
+
 def convert_pdf(
     path: Path,
     config: AppConfig,
@@ -452,6 +497,8 @@ def convert_pdf(
     try:
         check_cancel(cancel)
         pages, method, warnings, failed_pages, blank = _extract_pdf(path, config, force_ocr, progress, cancel)
+        pje = _pje_starts(path, cancel)
+        notes = _page_notes(path, cancel)
     finally:
         _pdf_lock.release()
 
@@ -466,6 +513,8 @@ def convert_pdf(
         number = index + 1
         heading = page_heading(number, config.compact_page_marks)
         page_text = _BLANK_PAGE if index in blank else (text or "[Sem texto extraído nesta página.]")
-        parts.append(f"{heading}\n\n{page_text}")
+        mark = f"{pje[index]}\n\n" if index in pje else ""
+        extra = "".join(f"\n\n> Comentário no PDF: {note}" for note in notes.get(index, []))
+        parts.append(f"{heading}\n\n{mark}{page_text}{extra}")
     return ConversionResult(markdown="\n\n".join(parts), method=method, used_ocr=method != "pdf-text",
                             pages=len(pages), warnings=tuple(warnings), failed_pages=failed_pages)

@@ -101,7 +101,7 @@ def main(argv: list[str]) -> int:
         return 2
     found = buscar(Path(args.pasta), " ".join(args.termos), args.n)
     for item in found:
-        where = f" | evento {item['evento']} {item['descricao']} | p. {item['pagina']}" if item["evento"] else ""
+        where = f" | {'id' if item['evento'] > 99999 else 'evento'} {item['evento']} {item['descricao']} | p. {item['pagina']}" if item["evento"] else ""
         print(f"- [{item['base']}] {item['nome']}{where}\n  {item['arquivo']}\n  {item['trecho']}")
     print(f"{len(found)} resultado(s).")
     return 0 if found else 1
