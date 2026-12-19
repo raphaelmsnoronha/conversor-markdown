@@ -46,6 +46,8 @@ class AppConfig:
     # Janela
     theme: str = "auto"  # auto | claro | escuro
     window_geometry: str = ""
+    split_events: bool = True  # processo do eproc: uma peça por evento, com índice
+    banco_pasta: str = ""  # pasta do banco de busca; vazio = não alimenta
 
 
 def app_dir() -> Path:

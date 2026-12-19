@@ -4,12 +4,14 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tempfile
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from banco import adicionar as add_to_bank
 from config import AppConfig, load_config
 from converters.common import ConversionCancelled, ConversionResult, ProgressFn, check_cancel
 from converters.processes import run_process
@@ -18,6 +20,7 @@ from file_detector import detect_file_type
 from logger import setup_logger
 from markdown_writer import write_unique_markdown
 from postprocess import document_front_matter, estimate_tokens, front_matter, mask_data
+from processo import gravar as write_events
 
 _FORBIDDEN_LATEX_RE = re.compile(r"\\(?:input|include|import)\b")
 
@@ -216,7 +219,22 @@ def save_markdown(
         config = replace(config, overwrite=overwrite)
     output_path = write_unique_markdown(source, markdown, config, taken, cancel=cancel)
     setup_logger().info("Markdown gravado.")
+    _extras(source, markdown, output_path, config)
     return output_path
+
+
+def _extras(source: Path, markdown: str, output_path: Path, config: AppConfig) -> None:
+    """Índice por evento e banco de busca. Uma falha aqui não perde o .md já gravado."""
+    if config.split_events:
+        try:
+            write_events(markdown, output_path.with_name(f"{output_path.stem} - eventos"))
+        except (OSError, ValueError):
+            setup_logger().warning("Não foi possível separar o processo por evento.", exc_info=True)
+    if config.banco_pasta:
+        try:
+            add_to_bank(Path(config.banco_pasta), source, output_path, markdown)
+        except (OSError, sqlite3.Error):
+            setup_logger().warning("Não foi possível alimentar o banco de busca.", exc_info=True)
 
 
 def convert_file(
