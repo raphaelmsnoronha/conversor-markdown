@@ -1,6 +1,0 @@
-CONVERSOR MARKDOWN | macOS
-1. Instale o Python 3.13 para macOS (instalador universal2 de https://www.python.org/downloads/macos/).
-2. Extraia o ZIP pelo Finder e mantenha os arquivos juntos numa pasta gravável.
-3. Abra "Abrir Conversor.command". A primeira abertura precisa de internet para baixar as dependências. Se preferir executar pelo Terminal, digite bash seguido de um espaço, arraste o .command para a janela e pressione Return.
-4. Adicione ou arraste arquivos, selecione o modo e clique em Converter. Escolher pasta memoriza o destino; Pasta de origem restaura o padrão.
-5. O OCR usa o Apple Vision localmente. Confira nomes, números e trechos digitalizados no original. O atalho global e o menu do Explorer são exclusivos da edição Windows.

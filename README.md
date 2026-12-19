@@ -1,6 +1,6 @@
 # Noronha Markdown
 
-Aplicativo Windows em Python que converte documentos do Office, PDFs (inclusive escaneados), e-mails, páginas e imagens em Markdown limpo, pronto para colar ou anexar em ferramentas de IA. Funciona por janela, pelo botão direito do Explorer, por atalho global ou por linha de comando.
+Aplicativo para Windows e macOS (Apple Silicon), em Python, que converte documentos do Office, PDFs (inclusive escaneados), e-mails, páginas e imagens em Markdown limpo, pronto para colar ou anexar em ferramentas de IA. Funciona por janela ou linha de comando; no Windows, também pelo botão direito do Explorer e por atalho global.
 
 (Antes se chamava "Conversor Markdown" e depois "MD Noronha"; os executáveis eram `MarkdownConverter.exe` e `MDNoronha.exe`.)
 
@@ -172,17 +172,6 @@ Para remover:
 - Arquivos manuscritos ou imagens de baixa qualidade podem ter OCR impreciso.
 - O atalho global pode depender de permissões do Windows e do foco do Explorer.
 
-## Versão 2 (12/12/2026)
-
-- **PDF escaneado:** o OCR interno gira e endireita as páginas e processa várias em paralelo. Com `use_ocrmypdf: true`, o app tenta primeiro o [OCRmyPDF](https://github.com/ocrmypdf/OCRmyPDF) e usa o OCR interno se a execução falhar ou deixar páginas com pouco texto.
-- **PDF digital:** [pymupdf4llm](https://github.com/pymupdf/pymupdf4llm), que mantém títulos, listas e **tabelas** em Markdown.
-- **Idiomas:** usa a [tessdata_best](https://github.com/tesseract-ocr/tessdata_best) do sistema (`TESSDATA_PREFIX`). O `instalar_tesseract_ocr.bat` instala Tesseract, OCRmyPDF e os idiomas.
-- **Word:** avisos de estilo do mammoth não vão mais para o Markdown.
-- **Executável:** agora em pasta (`dist\MarkdownConverter.exe` + `dist\_internal`), sem descompactar a cada uso. O `build_exe.bat` atualiza o `dist` preservando o `config.json`.
-- Novas opções no `config.json`: `deskew`, `use_ocrmypdf`, `ocr_workers` (0 = automático), `pdf_render_dpi` (300).
-
-Teste com os mesmos arquivos (versão 1 × 2): PDF escaneado torto de 8 páginas, 314 × 674 palavras; PDF com tabela, texto solto × tabela Markdown.
-
 ## Versão 3 (12/12/2026)
 
 - **Nome novo:** Noronha Markdown (`dist\NoronhaMarkdown.exe`). Depois de recompilar, rode `install_context_menu.bat` e `criar_atalho_area_de_trabalho.bat` para atualizar o botão direito e o atalho.
@@ -191,9 +180,17 @@ Teste com os mesmos arquivos (versão 1 × 2): PDF escaneado torto de 8 páginas
 - **Limpeza para IA:** cabeçalho YAML, `[p. N]`, remoção de cabeçalho/rodapé repetido e opção de mascarar dados.
 - **OCR:** limite de tempo e cancelamento do OCRmyPDF; o motivo de uma falha dele vai para o log.
 
+## Versão 3.1 (19/12/2026)
+
+- **MacBook:** aplicativo para Apple Silicon, com OCR embutido ([baixar](https://github.com/raphaelmsnoronha/noronha-markdown/releases/latest)).
+- **Processos:** divide o PDF do eproc por evento e o do PJe por documento, com índice; peças grandes saem em partes.
+- **Busca:** cada conversão alimenta um banco local, e a busca devolve só o trecho, com evento e página.
+- **Confiabilidade:** valores e datas que somem da página reprovam a extração; comentários do PDF vão para o texto; correções de perda de texto, sobrescrita e travamentos.
+- **Licença:** passa a ser AGPL-3.0, e os testes rodam a cada envio.
+
 ## MacBook (Apple Silicon)
 
-O GitHub monta o aplicativo a cada envio: aba **Actions** → **App para macOS** → execução mais recente → **NoronhaMarkdown-mac** (é preciso estar logado). Descompacte duas vezes e arraste o `NoronhaMarkdown.app` para Aplicativos.
+Baixe o `NoronhaMarkdown-mac.zip` na [página de versões](https://github.com/raphaelmsnoronha/noronha-markdown/releases/latest), descompacte e arraste o `NoronhaMarkdown.app` para Aplicativos.
 
 O app não é notarizado pela Apple. Na primeira abertura, se o macOS bloquear, vá em Ajustes do Sistema → Privacidade e Segurança → **Abrir Mesmo Assim**.
 
