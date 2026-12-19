@@ -9,9 +9,12 @@ EXCEL_EXTENSIONS = {".xlsx", ".xlsm", ".xltx", ".xltm", ".xls", ".csv", ".tsv"}
 LEGACY_WORD_EXTENSIONS = {".doc", ".rtf", ".odt"}
 MARKITDOWN_EXTENSIONS = {".pptx", ".epub", ".msg"}
 EMAIL_EXTENSIONS = {".eml"}
+TEXT_EXTENSIONS = {".txt", ".md"}
+LATEX_EXTENSIONS = {".tex"}
 SUPPORTED_EXTENSIONS = {
     ".docx", ".pdf", *IMAGE_EXTENSIONS, *HTML_EXTENSIONS, *EXCEL_EXTENSIONS,
     *LEGACY_WORD_EXTENSIONS, *MARKITDOWN_EXTENSIONS, *EMAIL_EXTENSIONS,
+    *TEXT_EXTENSIONS, *LATEX_EXTENSIONS,
 }
 
 
@@ -33,6 +36,12 @@ def detect_file_type(path: Path) -> str:
         return "markitdown"
     if suffix in EMAIL_EXTENSIONS:
         return "email"
+    if suffix == ".txt":
+        return "text"
+    if suffix == ".md":
+        return "markdown"
+    if suffix in LATEX_EXTENSIONS:
+        return "latex"
     return "unsupported"
 
 
@@ -53,6 +62,8 @@ DIALOG_FILETYPES = [
     ("Imagens", _pattern(IMAGE_EXTENSIONS)),
     ("E-mails", _pattern({".eml", ".msg"})),
     ("HTML e páginas salvas", _pattern(HTML_EXTENSIONS)),
+    ("Texto e Markdown", _pattern(TEXT_EXTENSIONS)),
+    ("LaTeX", _pattern(LATEX_EXTENSIONS)),
     ("Todos os arquivos", "*.*"),
 ]
 
@@ -65,5 +76,8 @@ TYPE_LABELS = {
     "excel": "Planilha",
     "markitdown": "Office",
     "email": "E-mail",
+    "text": "Texto",
+    "markdown": "Markdown",
+    "latex": "LaTeX",
     "unsupported": "?",
 }

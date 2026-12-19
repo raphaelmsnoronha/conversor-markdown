@@ -28,6 +28,7 @@ STATUS_TEXT = {
     "fila": "Na fila",
     "convertendo": "Convertendo…",
     "pronto": "Pronto",
+    "incompleto": "Incompleto",
     "erro": "Erro",
     "cancelado": "Cancelado",
 }
@@ -85,6 +86,17 @@ def reveal_in_folder(path: Path) -> None:
     subprocess.Popen(["explorer", f"/select,{path}"])
 
 
+def _on_screen(geometry: str) -> bool:
+    """Evita reabrir a janela em um monitor que não está mais ligado."""
+    width, _, x, y = (int(value) for value in re.findall(r"-?\d+", geometry.replace("+-", "+-")))
+    try:
+        metric = ctypes.windll.user32.GetSystemMetrics
+        left, top, total_w, total_h = metric(76), metric(77), metric(78), metric(79)
+    except (AttributeError, OSError):
+        return True
+    return x + width > left + 100 and x < left + total_w - 100 and top - 20 <= y < top + total_h - 100
+
+
 class MainWindow:
     def __init__(self, initial_files: Iterable[str | Path] | None = None) -> None:
         _prepare_process()
@@ -108,6 +120,7 @@ class MainWindow:
         self.total_units = 0
         self.done_units = 0.0
         self.skipped_units = 0  # arquivos com erro: não entram no ritmo
+        self.advanced_iids: set[str] = set()
         self.ocr_done = self.ocr_total = 0
         self.merging = False
         self.text_phase = False  # True: lendo o texto digital; False: OCR
@@ -203,12 +216,13 @@ class MainWindow:
 
     def _configure_tags(self) -> None:
         self.tree.tag_configure("pronto", foreground="#81c784" if self.dark else "#2e7d32")
+        self.tree.tag_configure("incompleto", foreground="#ffca28" if self.dark else "#b26a00")
         self.tree.tag_configure("erro", foreground="#ef9a9a" if self.dark else "#c62828")
         self.tree.tag_configure("cancelado", foreground="#ffcc80" if self.dark else "#b26a00")
 
     def _restore_geometry(self, geometry: str) -> None:
         self.window.minsize(self._px(760), self._px(520))
-        if re.fullmatch(r"\d+x\d+[+-]\d+[+-]\d+", geometry or ""):
+        if re.fullmatch(r"\d+x\d+[+-]\d+[+-]\d+", geometry or "") and _on_screen(geometry):
             try:
                 self.window.geometry(geometry)
                 return
@@ -250,10 +264,10 @@ class MainWindow:
         self.tree = ttk.Treeview(list_frame, columns=columns, show="headings", selectmode="extended")
         for column, title, width, stretch in (
             ("arquivo", "Arquivo", 300, True),
-            ("pasta", "Pasta", 200, True),
+            ("pasta", "Pasta", 120, False),
             ("tipo", "Tipo", 80, False),
-            ("situacao", "Situação", 200, False),
-            ("tokens", "Tokens", 90, False),
+            ("situacao", "Situação", 220, False),
+            ("tokens", "Tamanho p/ IA", 110, False),
         ):
             self.tree.heading(column, text=title, anchor="w")
             self.tree.column(column, width=self._px(width), minwidth=self._px(60), anchor="w", stretch=stretch)
@@ -265,7 +279,10 @@ class MainWindow:
 
         self.hint = ttk.Label(
             list_frame,
-            text="Arraste arquivos ou pastas para cá\n(ou clique para escolher)",
+            text=(
+                "Arraste arquivos ou pastas para cá (ou clique para escolher)\n"
+                "Word, PDF, Excel, e-mails, HTML, imagens, TXT, MD e LaTeX"
+            ),
             style="Hint.TLabel",
             justify="center",
             cursor="hand2",
@@ -316,35 +333,48 @@ class MainWindow:
         # Linha 3: opções
         options = ttk.Frame(root)
         options.grid(row=3, column=0, sticky="ew", pady=(pad, 0))
-        boxes = (
-            (0, 0, "Forçar OCR nos PDFs", self.force_ocr_var, None),
-            (0, 1, "Juntar tudo em um único .md", self.merge_var, None),
-            (0, 2, "Abrir ao terminar", self.open_after_var, None),
-            (1, 0, "Substituir o .md que já existir", self.overwrite_var,
-             lambda: self._persist_setting("overwrite", self.overwrite_var.get())),
-            (1, 1, "Tirar cabeçalho e rodapé repetidos (PDF)", self.clean_var,
-             lambda: self._persist_setting("clean_headers_footers", self.clean_var.get())),
-            (1, 2, "Mascarar CPF, CNPJ, e-mail e telefone", self.mask_var, self._mask_changed),
-        )
         self.option_boxes = []
-        for row, column, text, variable, command in boxes:
+        for text, variable, command in (
+            ("Forçar OCR", self.force_ocr_var, None),
+            ("Juntar em um .md", self.merge_var, None),
+            ("Mascarar dados", self.mask_var, self._mask_changed),
+        ):
             box = ttk.Checkbutton(options, text=text, variable=variable)
             if command:
                 box.configure(command=command)
-            box.grid(row=row, column=column, sticky="w", padx=(0, pad * 3), pady=(0, pad // 2))
+            box.pack(side="left", padx=(0, pad * 2))
             self.option_boxes.append(box)
+
+        self.more_button = ttk.Menubutton(options, text="Mais opções…")
+        self.more_menu = Menu(self.more_button, tearoff=False)
+        self.more_menu.add_checkbutton(label="Abrir ao terminar", variable=self.open_after_var)
+        self.more_menu.add_checkbutton(
+            label="Substituir o .md que já existir",
+            variable=self.overwrite_var,
+            command=lambda: self._persist_setting("overwrite", self.overwrite_var.get()),
+        )
+        self.more_menu.add_checkbutton(
+            label="Tirar cabeçalho e rodapé repetidos (PDF)",
+            variable=self.clean_var,
+            command=lambda: self._persist_setting("clean_headers_footers", self.clean_var.get()),
+        )
+        self.more_button.configure(menu=self.more_menu)
+        self.more_button.pack(side="left")
+        self.option_boxes.append(self.more_button)
 
         # Linha 4: andamento
         progress = ttk.Frame(root)
         progress.grid(row=4, column=0, sticky="ew", pady=(pad, 0))
         progress.columnconfigure(1, weight=1)
         self.bar = ttk.Progressbar(progress, mode="determinate", length=self._px(220))
-        self.bar.grid(row=0, column=0, sticky="w")
+        self.bar.grid(row=0, column=0, sticky="w", padx=(0, pad))
         ttk.Label(progress, textvariable=self.progress_var, anchor="w").grid(
-            row=0, column=1, sticky="ew", padx=(pad, pad)
+            row=0, column=1, sticky="ew"
         )
         self.cancel_button = ttk.Button(progress, text="Cancelar", command=self._cancel, state="disabled")
-        self.cancel_button.grid(row=0, column=2, sticky="e")
+        self.cancel_button.grid(row=0, column=2, sticky="e", padx=(pad, 0))
+        self.bar.grid_remove()
+        self.cancel_button.grid_remove()
 
         # Linha 5: ações
         ttk.Separator(root).grid(row=5, column=0, sticky="ew", pady=pad)
@@ -507,7 +537,7 @@ class MainWindow:
         if item.status == "erro" and item.error:
             situation = f"Erro: {item.error.splitlines()[0]}"
         elif item.note:
-            situation = f"{situation} ({item.note})" if item.status == "pronto" else item.note
+            situation = f"{situation} ({item.note})" if item.status in ("pronto", "incompleto") else item.note
         tokens = format_tokens(item.tokens) if item.tokens else ""
         kind = TYPE_LABELS.get(detect_file_type(item.path), "?")
         return (item.path.name, str(item.path.parent), kind, situation, tokens)
@@ -516,7 +546,7 @@ class MainWindow:
         item = self.items.get(iid)
         if item is None or not self.tree.exists(iid):
             return
-        tag = item.status if item.status in ("pronto", "erro", "cancelado") else ""
+        tag = item.status if item.status in ("pronto", "incompleto", "erro", "cancelado") else ""
         self.tree.item(iid, values=self._row(item), tags=(tag,) if tag else ())
 
     def _remove_selected(self) -> None:
@@ -699,6 +729,7 @@ class MainWindow:
         cancel = self.cancel = threading.Event()
         self.merged_tokens = 0
         self._set_running(True, len(jobs))
+        self._set_units({iid: 1 for iid, _ in jobs})
 
         def post(action: Callable[[], None]) -> None:
             self.events.put(action)
@@ -709,12 +740,18 @@ class MainWindow:
             taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
             errors = 0
             cancelled = False
-            weights: dict[str, int] = {}
-            for iid, path in jobs:
-                if cancel.is_set():
-                    break
-                weights[iid] = work_units(path)
-            post(lambda w=weights: self._set_units(w))
+            stop_weights = threading.Event()
+
+            def scan_weights() -> None:
+                for iid, path in jobs:
+                    if cancel.is_set() or stop_weights.is_set():
+                        break
+                    weight = work_units(path)
+                    if cancel.is_set() or stop_weights.is_set():
+                        break
+                    post(lambda i=iid, w=weight: self._set_unit(i, w))
+
+            threading.Thread(target=scan_weights, daemon=True).start()
             for number, (iid, path) in enumerate(jobs, 1):
                 if cancel.is_set():
                     cancelled = True
@@ -742,7 +779,7 @@ class MainWindow:
                     break
                 except Exception as exc:
                     errors += 1
-                    self.logger.exception("Falha ao converter %s", path)
+                    self.logger.exception("Falha ao converter o arquivo")
                     post(lambda i=iid, e=str(exc) or type(exc).__name__: self._job_failed(i, e))
                 post(lambda i=iid: self._advance(i))
 
@@ -761,9 +798,10 @@ class MainWindow:
                     cancelled = True
                 except Exception as exc:
                     errors = len(jobs)
-                    self.logger.exception("Falha ao gravar o Markdown reunido %s", merged_path)
+                    self.logger.exception("Falha ao gravar o Markdown reunido")
                     for iid, _ in jobs:
                         post(lambda i=iid, e=str(exc) or type(exc).__name__: self._job_failed(i, e))
+            stop_weights.set()
             post(lambda: self._finish(outputs, errors, cancelled, open_after, merged_path is not None, jobs))
 
         self.worker = threading.Thread(target=worker, daemon=True)
@@ -820,9 +858,28 @@ class MainWindow:
         self.units = dict(weights)
         self.total_units = sum(weights.values())
         if self.total_units:
-            self.bar.configure(maximum=self.total_units, value=self.done_units)
+            self.bar.configure(maximum=self.total_units, value=self.done_units + self.skipped_units)
+
+    def _set_unit(self, iid: str, weight: int) -> None:
+        if not self.running or iid not in self.units:
+            return
+        old = self.units[iid]
+        if old == weight:
+            return
+        self.units[iid] = weight
+        delta = weight - old
+        self.total_units += delta
+        if iid in self.advanced_iids:
+            item = self.items.get(iid)
+            if item is not None and item.status == "erro":
+                self.skipped_units += delta
+            else:
+                self.done_units += delta
+        if self.total_units:
+            self.bar.configure(maximum=self.total_units, value=self.done_units + self.skipped_units)
 
     def _advance(self, iid: str) -> None:
+        self.advanced_iids.add(iid)
         weight = self.units.get(iid, 1)
         item = self.items.get(iid)
         if item is not None and item.status == "erro":
@@ -844,13 +901,19 @@ class MainWindow:
             widget.configure(state=state)
         self.cancel_button.configure(state="normal" if running else "disabled", text="Cancelar")
         if running:
+            self.bar.grid()
+            self.cancel_button.grid()
             self.started_at = self.file_started_at = time.monotonic()
             self.units, self.total_units, self.done_units, self.skipped_units = {}, 0, 0.0, 0
+            self.advanced_iids = set()
             self.job_count, self.file_fraction, self.merging = total, 0.0, False
             self.ocr_done = self.ocr_total = 0
             self.progress_text = "Preparando…"
             self.bar.configure(maximum=max(total, 1), value=0)
             self.status_var.set("Convertendo… A janela continua livre; use Cancelar para interromper.")
+        else:
+            self.bar.grid_remove()
+            self.cancel_button.grid_remove()
 
     def _job_started(self, iid: str, number: int, total: int, path: Path) -> None:
         self.current_iid = iid
@@ -888,16 +951,25 @@ class MainWindow:
         item = self.items.get(iid)
         if not item:
             return
-        item.status, item.error = "pronto", ""
+        failed_pages = tuple(getattr(result, "failed_pages", ()) or ())
+        warnings = tuple(getattr(result, "warnings", ()) or ())
+        incomplete = bool(failed_pages) or any("pdf com defeito" in warning.lower() for warning in warnings)
+        item.status = "incompleto" if incomplete else "pronto"
+        item.error = ""
         item.output, item.tokens = output, result.tokens
         notes = []
+        if failed_pages:
+            if len(failed_pages) == 1:
+                notes.append(f"pág. {failed_pages[0]} falhou")
+            else:
+                notes.append(f"pág. {', '.join(str(page) for page in failed_pages)} falharam")
         if result.used_ocr:
             notes.append("OCR")
         if result.pages:
             notes.append(f"{result.pages} pág.")
         if result.masked:
             notes.append(f"{result.masked} dado(s) mascarado(s)")
-        notes.extend(result.warnings)
+        notes.extend(warnings)
         item.note = ", ".join(notes)
         self.last_output = output
         self._update_row(iid)
@@ -932,20 +1004,23 @@ class MainWindow:
         self._set_running(False)
         elapsed = int(time.monotonic() - self.started_at)
         self.progress_var.set(f"Tempo: {elapsed // 60:02d}:{elapsed % 60:02d}")
-        done = [item for item in self.items.values() if item.status == "pronto"]
+        ready = [item for item in self.items.values() if item.status == "pronto"]
+        incomplete = [item for item in self.items.values() if item.status == "incompleto"]
+        error_count = sum(1 for item in self.items.values() if item.status == "erro")
+        counts = f"{len(ready)} pronto(s), {len(incomplete)} incompleto(s), {error_count} erro(s)"
         if merged and outputs:
             summary = (
-                f"Reunido em {outputs[-1].name}: {len(done)} documento(s), "
-                f"{format_tokens(self.merged_tokens)} tokens."
+                f"Reunido em {outputs[-1].name}: {counts} "
+                f"({format_tokens(self.merged_tokens)} tokens)."
             )
         else:
-            total = sum(item.tokens for item in done)
-            summary = f"{len(outputs)} arquivo(s) convertido(s). A lista soma {format_tokens(total)} tokens."
+            total = sum(item.tokens for item in (*ready, *incomplete))
+            summary = f"{counts}. A lista soma {format_tokens(total)} tokens."
         if cancelled:
             summary = "Conversão cancelada. " + summary
-        if errors:
+        if errors or error_count:
             summary += (
-                f" {errors} com erro: veja a coluna Situação (duplo clique mostra a mensagem; "
+                " Veja a coluna Situação (duplo clique mostra a mensagem; "
                 "detalhes em logs\\app.log)."
             )
         self.status_var.set(summary)

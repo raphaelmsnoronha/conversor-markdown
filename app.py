@@ -55,7 +55,7 @@ def _convert_with_notifications(paths: list[Path], mode: str = "auto") -> int:
             outputs.append(convert_file(path, mode, taken=taken))
             print(f"Arquivo Markdown gerado: {outputs[-1]}")
         except Exception as exc:
-            logger.exception("Falha ao converter %s", path)
+            logger.exception("Falha ao converter arquivo")
             errors.append(f"{Path(path).name}: {exc}")
             print(f"Erro em {path.name}: {exc}", file=sys.stderr)
     if outputs:
@@ -170,7 +170,7 @@ def main() -> int:
                     print(f"Arquivo Markdown gerado: {convert_file(item, args.mode, taken=taken)}")
                 except Exception as exc:
                     failures += 1
-                    logger.exception("Falha ao converter %s", item)
+                    logger.exception("Falha ao converter arquivo")
                     print(f"Erro em {Path(item).name}: {exc}", file=sys.stderr)
             return 1 if failures else 0
         # Botão direito do Explorer e linha de comando: o EXE não tem console,

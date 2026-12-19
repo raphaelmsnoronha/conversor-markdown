@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import subprocess
 import threading
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -13,6 +16,8 @@ from file_detector import detect_file_type
 from logger import setup_logger
 from markdown_writer import write_unique_markdown
 from postprocess import document_front_matter, estimate_tokens, front_matter, mask_data
+
+_FORBIDDEN_LATEX_RE = re.compile(r"\\(?:input|include|import)\b")
 
 
 @dataclass(frozen=True)
@@ -26,6 +31,7 @@ class Converted:
     tokens: int
     masked: int  # quantos dados foram mascarados
     warnings: tuple[str, ...] = ()
+    failed_pages: tuple[int, ...] = ()
 
 
 def convert_text(
@@ -55,12 +61,12 @@ def convert_text(
             head = file.read(1024)
         if file_type == "pdf" and b"%PDF-" not in head:
             raise ValueError("O arquivo tem extensão .pdf, mas não é um PDF válido.")
-        logger.info("Iniciando conversão: input=%s type=%s requested_mode=%s", source, file_type, conversion_mode)
+        logger.info("Iniciando conversão: type=%s requested_mode=%s", file_type, conversion_mode)
         result = _convert_source(source, file_type, conversion_mode, config, progress, cancel)
     except ConversionCancelled:
         raise
     except Exception as exc:
-        logger.exception("Falha ao converter %s", source)
+        logger.exception("Falha ao converter documento.")
         translated = friendly_error(exc, source)
         if translated is exc:
             raise
@@ -79,11 +85,66 @@ def convert_text(
         markdown = f"{header}\n\n{body}"
 
     check_cancel(cancel)
-    logger.info("Conversão concluída: input=%s method=%s used_ocr=%s mascarados=%s",
-                source, result.method, result.used_ocr, masked)
+    logger.info("Conversão concluída: method=%s used_ocr=%s mascarados=%s",
+                result.method, result.used_ocr, masked)
     return Converted(source=source, markdown=markdown, body=body, method=result.method,
                      used_ocr=result.used_ocr, pages=result.pages,
-                     tokens=estimate_tokens(markdown), masked=masked, warnings=result.warnings)
+                     tokens=estimate_tokens(markdown), masked=masked, warnings=result.warnings,
+                     failed_pages=result.failed_pages)
+
+
+def _read_text_file(source: Path) -> str:
+    raw = source.read_bytes()
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("cp1252")
+
+
+def _find_pandoc() -> str | None:
+    exe = shutil.which("pandoc")
+    if exe:
+        return exe
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        candidate = Path(local_app_data) / "Pandoc" / "pandoc.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _convert_latex(source: Path, cancel: threading.Event | None = None) -> ConversionResult:
+    check_cancel(cancel)
+    tex_content = _read_text_file(source)
+    if _FORBIDDEN_LATEX_RE.search(tex_content):
+        raise ValueError(
+            "Por segurança, arquivos .tex com \\input, \\include ou \\import não são permitidos."
+        )
+    pandoc = _find_pandoc()
+    if not pandoc:
+        raise RuntimeError(
+            "Pandoc não encontrado. Instale o Pandoc ou adicione-o ao PATH para converter arquivos .tex."
+        )
+    check_cancel(cancel)
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        proc = subprocess.run(
+            [pandoc, "--sandbox", "-f", "latex", "-t", "markdown"],
+            input=tex_content,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            creationflags=creationflags,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("A conversão do arquivo .tex pelo Pandoc excedeu o tempo limite.") from exc
+    except OSError as exc:
+        raise RuntimeError("Não foi possível executar o Pandoc para converter o arquivo .tex.") from exc
+    check_cancel(cancel)
+    if proc.returncode != 0:
+        raise RuntimeError(f"O Pandoc falhou ao converter o arquivo .tex (código {proc.returncode}).")
+    return ConversionResult(markdown=proc.stdout, method="pandoc")
 
 
 def _convert_source(
@@ -123,6 +184,10 @@ def _convert_source(
         from converters.office_converter import convert_eml
 
         return convert_eml(source)
+    if file_type in {"text", "markdown"}:
+        return ConversionResult(markdown=_read_text_file(source), method="text")
+    if file_type == "latex":
+        return _convert_latex(source, cancel=cancel)
     raise ValueError(f"Formato não suportado: {source.suffix or source.name}")
 
 
@@ -143,7 +208,7 @@ def save_markdown(
     if overwrite is not None:
         config = replace(config, overwrite=overwrite)
     output_path = write_unique_markdown(source, markdown, config, taken, cancel=cancel)
-    setup_logger().info("Markdown gravado: %s", output_path)
+    setup_logger().info("Markdown gravado.")
     return output_path
 
 

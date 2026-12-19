@@ -46,4 +46,4 @@ class PageTriageTests(unittest.TestCase):
             document.new_page()
             page = document.new_page()
             page.draw_rect(fitz.Rect(30, 30, 80, 90))
-            self.assertEqual(_classify_pages(document, AppConfig(), False), {0: "texto", 1: "ocr"})
+            self.assertEqual(_classify_pages(document, AppConfig(), False), {0: "branca", 1: "ocr"})

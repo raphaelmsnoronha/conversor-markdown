@@ -40,11 +40,14 @@ def _classify(page: fitz.Page, config: AppConfig) -> str:
     rect = page.rect * page.derotation_matrix
     area = abs(rect)
     if not area:
-        return "texto"
+        return "branca"
     chars = sum(len(word[4]) for word in page.get_text("words"))
     cover = max((abs(fitz.Rect(info["bbox"]) & rect) / area for info in page.get_image_info()), default=0.0)
     if not chars:
-        return "ocr" if cover > 0 or page.get_drawings() else "texto"
+        if cover > 0 or page.get_drawings():
+            return "ocr"
+        # Anotação ou campo de formulário pode ter conteúdo: não é página em branco.
+        return "texto" if page.first_annot or page.first_widget else "branca"
     if chars < config.min_pdf_text_chars and cover >= 0.02:
         return "ocr"
     if cover > 0 and cover >= config.image_page_coverage:
@@ -61,7 +64,8 @@ def _classify_pages(
     for index, page in enumerate(document):
         check_cancel(cancel)
         try:
-            pages[index] = "ocr" if force_ocr else _classify(page, config)
+            kind = _classify(page, config)
+            pages[index] = "branca" if kind == "branca" else ("ocr" if force_ocr else kind)
         except (RuntimeError, ValueError):
             logger.warning("Não foi possível classificar a página %s do PDF.", index + 1, exc_info=True)
             pages[index] = "texto"
@@ -126,12 +130,7 @@ def _run_ocrmypdf(
         return False
     if code == 0 and target.is_file():
         return True
-    try:
-        detail = errors_path.read_text(encoding="utf-8", errors="replace").strip()[-1500:]
-    except OSError:
-        detail = ""
-    logger.warning("OCRmyPDF falhou (código %s) em %s; usando o OCR interno. Saída: %s",
-                   code, source, detail)
+    logger.warning("OCRmyPDF falhou (código %s); usando o OCR interno.", code)
     return False
 
 
@@ -267,6 +266,7 @@ def _render_page(page: fitz.Page, kind: str, config: AppConfig) -> tuple[Image.I
 
 
 _OCR_FAILED = "[OCR falhou nesta página; confira o original.]"
+_BLANK_PAGE = "[Página em branco]"
 
 
 def _internal_ocr(
@@ -301,7 +301,7 @@ def _internal_ocr(
                     image, above, below = _render_page(document[index], kind, config)
                     if image.getextrema() == ((255, 255),) * 3:
                         image.close()
-                        texts[index] = ("\n\n".join(above + below), 0)
+                        texts[index] = ("\n\n".join(above + below) or _BLANK_PAGE, 0)
                     else:
                         pending[pool.submit(read, image, above, below)] = index
                 if not pending:
@@ -331,7 +331,7 @@ def _internal_ocr(
 def _extract_pdf(
     path: Path, config: AppConfig, force_ocr: bool, progress: ProgressFn | None,
     cancel: threading.Event | None,
-) -> tuple[list[str], str, list[str]]:
+) -> tuple[list[str], str, list[str], tuple[int, ...], set[int]]:
     warnings: list[str] = []
     method = "pdf-text"
     fixes: dict[int, int] = {}
@@ -339,7 +339,8 @@ def _extract_pdf(
         if document.needs_pass:
             raise RuntimeError("PDF protegido por senha.")
         classes = _classify_pages(document, config, force_ocr, cancel)
-        ocr = {index: kind for index, kind in classes.items() if kind != "texto"}
+        blank = {index for index, kind in classes.items() if kind == "branca"}
+        ocr = {index: kind for index, kind in classes.items() if kind not in {"texto", "branca"}}
         digital = [index for index, kind in classes.items() if kind == "texto"]
         mixed = sum(kind == "mista" for kind in ocr.values())
         report(progress, f"Lendo {document.page_count} página(s)…")
@@ -393,19 +394,26 @@ def _extract_pdf(
             missing = [index for index in ocr if not pages.get(index)]
             pages.update(_raw_pages(document, missing, cancel))
         if document.is_repaired or "PDF com defeito" in warnings:
-            if not any(pages.values()):
+            if len(blank) < len(classes) and not any(pages.values()):
                 raise RuntimeError("Não foi possível ler o PDF: o arquivo está danificado ou incompleto.")
             if "PDF com defeito" in warnings:
                 warnings.remove("PDF com defeito")
-            warnings.append(f"PDF com defeito: {sum(bool(text) for text in pages.values())} de "
+            recovered = sum(bool(pages.get(index)) or index in blank for index in classes)
+            warnings.append(f"PDF com defeito: {recovered} de "
                             f"{document.page_count} páginas recuperadas")
         count = sum(fixes.values())
         if count:
             warnings.append(legal_fix_warning(count))
-        return [
+        normalized = [
             unicodedata.normalize("NFC", pages.get(index, "").translate(_LIGATURES))
             for index in classes
-        ], method, warnings
+        ]
+        failed_pages = tuple(
+            index + 1
+            for index in classes
+            if index not in blank and (not normalized[index].strip() or normalized[index] == _OCR_FAILED)
+        )
+        return normalized, method, warnings, failed_pages, blank
 
 
 def convert_pdf(
@@ -420,19 +428,21 @@ def convert_pdf(
         check_cancel(cancel)
     try:
         check_cancel(cancel)
-        pages, method, warnings = _extract_pdf(path, config, force_ocr, progress, cancel)
+        pages, method, warnings, failed_pages, blank = _extract_pdf(path, config, force_ocr, progress, cancel)
     finally:
         _pdf_lock.release()
 
-    if not any(pages):
+    if not pages or (len(blank) < len(pages) and not any(text for index, text in enumerate(pages) if index not in blank)):
         raise RuntimeError("Nenhuma página retornou texto.")
     if config.clean_headers_footers:
         pages, removed = clean_page_furniture(pages)
         if removed:
-            logger.info("Cabeçalho/rodapé removido de %s: %s", path.name, " | ".join(removed[:12]))
+            logger.info("Cabeçalho/rodapé removido (%d item(ns)).", len(removed))
     parts = [f"# {path.stem}"]
-    for number, text in enumerate(pages, 1):
+    for index, text in enumerate(pages):
+        number = index + 1
         heading = page_heading(number, config.compact_page_marks)
-        parts.append(f"{heading}\n\n" + (text or "[Sem texto extraído nesta página.]"))
+        page_text = _BLANK_PAGE if index in blank else (text or "[Sem texto extraído nesta página.]")
+        parts.append(f"{heading}\n\n{page_text}")
     return ConversionResult(markdown="\n\n".join(parts), method=method, used_ocr=method != "pdf-text",
-                            pages=len(pages), warnings=tuple(warnings))
+                            pages=len(pages), warnings=tuple(warnings), failed_pages=failed_pages)

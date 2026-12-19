@@ -18,6 +18,7 @@ class ConversionResult:
     used_ocr: bool = False
     pages: int = 0  # 0 = não se aplica
     warnings: tuple[str, ...] = ()
+    failed_pages: tuple[int, ...] = ()
 
 
 def check_cancel(cancel: threading.Event | None) -> None:
