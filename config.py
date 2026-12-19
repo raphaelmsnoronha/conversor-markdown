@@ -4,6 +4,7 @@ import json
 import os
 import sys
 from collections.abc import Iterator
+from plataforma import user_data_dir
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -62,7 +63,7 @@ def resource_path(*parts: str) -> Path:
 
 
 def config_path() -> Path:
-    return app_dir() / "config.json"
+    return user_data_dir(app_dir()) / "config.json"
 
 
 def _read_raw(path: Path) -> dict[str, Any]:

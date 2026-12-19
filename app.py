@@ -12,14 +12,10 @@ from explorer_selection import get_selected_files
 from hotkey import register_hotkey, run_hotkey_listener, unhook_hotkeys, wait_for_hotkeys  # noqa: F401
 from logger import setup_logger
 from notifications import notify_error, notify_info, notify_success
+from plataforma import reveal_in_folder
 
 _busy = threading.Lock()
 _last_output: list[Path] = []
-
-
-def reveal_in_folder(path: Path) -> None:
-    """Abre a pasta no Explorer com o arquivo já selecionado."""
-    subprocess.Popen(["explorer", f"/select,{path}"])
 
 
 def convert_selected_file() -> None:

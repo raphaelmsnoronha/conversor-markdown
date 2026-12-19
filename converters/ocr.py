@@ -290,6 +290,10 @@ def _find_tesseract(config: AppConfig) -> Path | None:
     if config.tesseract_cmd:
         candidates.append(_resolve_app_relative_path(config.tesseract_cmd))
 
+    bundled = resource_path("resources", "tesseract", "tesseract")  # embutido no app do Mac
+    if bundled.is_file():
+        candidates.append(bundled)
+
     path_command = shutil.which("tesseract")
     if path_command:
         candidates.append(Path(path_command))

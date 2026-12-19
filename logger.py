@@ -7,6 +7,7 @@ import traceback
 from logging.handlers import RotatingFileHandler
 
 from config import app_dir
+from plataforma import user_data_dir
 
 try:
     from file_detector import SUPPORTED_EXTENSIONS
@@ -124,7 +125,7 @@ def setup_logger() -> logging.Logger:
     privacy_filter = _PrivacyFilter()
     logger.addFilter(privacy_filter)
 
-    log_dir = app_dir() / "logs"
+    log_dir = user_data_dir(app_dir()) / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
 
     handler = RotatingFileHandler(

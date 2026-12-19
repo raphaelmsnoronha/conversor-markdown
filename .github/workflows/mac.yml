@@ -1,0 +1,73 @@
+name: App para macOS
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    runs-on: macos-latest # Apple Silicon (arm64)
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Tesseract e idiomas
+        run: |
+          brew install tesseract
+          mkdir -p resources/tessdata
+          for lang in por eng osd; do
+            curl -fsSL -o resources/tessdata/$lang.traineddata \
+              https://github.com/tesseract-ocr/tessdata_best/raw/main/$lang.traineddata
+          done
+      - run: python -m pip install -r requirements.txt
+      - name: Montar o app
+        run: |
+          share="$(brew --prefix tesseract)/share/tessdata"
+          python -m PyInstaller --noconfirm --windowed --name NoronhaMarkdown \
+            --icon resources/icon.ico --osx-bundle-identifier br.noronha.markdown \
+            --add-binary "$(brew --prefix)/bin/tesseract:resources/tesseract" \
+            --add-data "$share/configs:resources/tesseract/tessdata/configs" \
+            --add-data "$share/tessconfigs:resources/tesseract/tessdata/tessconfigs" \
+            --add-data "resources/tessdata:resources/tessdata" \
+            --add-data "resources/icon.ico:resources" \
+            --collect-data tkinterdnd2 --collect-data sv_ttk \
+            --collect-all pymupdf4llm --collect-all pymupdf --collect-all pymupdf_layout \
+            --collect-all onnxruntime --collect-all markitdown --collect-all magika \
+            --hidden-import pptx --hidden-import olefile --hidden-import sv_ttk \
+            --exclude-module torch --exclude-module scipy --exclude-module pandas \
+            --exclude-module matplotlib --exclude-module IPython \
+            app.py
+      - name: Conferir o app montado (documento fictício escaneado)
+        run: |
+          python - <<'PY'
+          import pymupdf
+          source = pymupdf.open()
+          source.new_page().insert_text((60, 90), "CONTRATO FICTICIO VALOR TOTAL 4321", fontsize=22)
+          scan = pymupdf.open()
+          page = scan.new_page()
+          page.insert_image(page.rect, pixmap=source[0].get_pixmap(dpi=200))
+          scan.save("scan.pdf")
+          PY
+          app="$PWD/dist/NoronhaMarkdown.app/Contents/MacOS/NoronhaMarkdown"
+          # PATH sem o Homebrew: o OCR tem de usar o que vai dentro do app
+          PATH=/usr/bin:/bin "$app" --sem-aviso --mode pdf_ocr "$PWD/scan.pdf"
+          cat scan.md
+          grep -q 4321 scan.md
+          "$app" --gui & pid=$!
+          sleep 15
+          kill -0 $pid
+          kill $pid
+      - name: Compactar
+        run: ditto -c -k --keepParent dist/NoronhaMarkdown.app NoronhaMarkdown-mac.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoronhaMarkdown-mac
+          path: NoronhaMarkdown-mac.zip
+      - name: Testes no macOS
+        run: python -m unittest discover -s tests -v

@@ -26,6 +26,9 @@ def _soffice() -> str:
         if os.name == "nt" and (console := Path(found).with_name("soffice.com")).is_file():
             return str(console)
         return found
+    mac = Path("/Applications/LibreOffice.app/Contents/MacOS/soffice")
+    if mac.is_file():
+        return str(mac)
     for base in (os.environ.get("ProgramFiles", r"C:\Program Files"), os.environ.get("ProgramFiles(x86)", "")):
         if base:
             directory = Path(base) / "LibreOffice" / "program"

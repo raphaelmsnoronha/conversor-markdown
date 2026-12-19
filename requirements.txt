@@ -1,4 +1,4 @@
-keyboard>=0.13.5
+keyboard>=0.13.5; platform_system == "Windows"
 pyperclip>=1.8.2
 pywin32>=306; platform_system == "Windows"
 pymupdf>=1.24.0
@@ -11,7 +11,7 @@ pillow>=10.0.0
 markdownify>=0.12.1
 plyer>=2.1.0
 pystray>=0.19.5
-windnd>=1.0.7
+windnd>=1.0.7; platform_system == "Windows"
 tkinterdnd2>=0.4.3
 pyinstaller>=6.0.0
 pymupdf4llm>=0.2

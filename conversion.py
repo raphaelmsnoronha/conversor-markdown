@@ -18,6 +18,7 @@ from converters.processes import run_process
 from errors import friendly_error
 from file_detector import detect_file_type
 from logger import setup_logger
+from plataforma import open_path
 from markdown_writer import write_unique_markdown
 from postprocess import document_front_matter, estimate_tokens, front_matter, mask_data
 from processo import gravar as write_events
@@ -252,7 +253,7 @@ def convert_file(
         converted.source, converted.markdown, output_dir, config=config, taken=taken, cancel=cancel,
     )
     if config.open_after_conversion:
-        os.startfile(output_path)  # type: ignore[attr-defined]
+        open_path(output_path)
     return output_path
 
 

@@ -191,6 +191,14 @@ Teste com os mesmos arquivos (versão 1 × 2): PDF escaneado torto de 8 páginas
 - **Limpeza para IA:** cabeçalho YAML, `[p. N]`, remoção de cabeçalho/rodapé repetido e opção de mascarar dados.
 - **OCR:** limite de tempo e cancelamento do OCRmyPDF; o motivo de uma falha dele vai para o log.
 
+## MacBook (Apple Silicon)
+
+O GitHub monta o aplicativo a cada envio: aba **Actions** → **App para macOS** → execução mais recente → **NoronhaMarkdown-mac** (é preciso estar logado). Descompacte duas vezes e arraste o `NoronhaMarkdown.app` para Aplicativos.
+
+O app não é notarizado pela Apple. Na primeira abertura, se o macOS bloquear, vá em Ajustes do Sistema → Privacidade e Segurança → **Abrir Mesmo Assim**.
+
+O OCR (Tesseract, português e inglês) vai dentro do app. Para `.doc`, `.rtf` e `.odt`, instale o LibreOffice. O atalho global, o ícone na bandeja e o menu do botão direito existem só no Windows.
+
 ## Licença
 
 Copyright (c) 2026 Raphael Noronha

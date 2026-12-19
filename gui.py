@@ -19,6 +19,7 @@ from eta import MIN_ELAPSED, file_units_done, format_duration, page_progress, re
 from file_detector import DIALOG_FILETYPES, TYPE_LABELS, detect_file_type, is_supported
 from logger import setup_logger
 from markdown_writer import validate_output_path, write_markdown
+from plataforma import MAC, mac_is_dark, open_path, reveal_in_folder
 from postprocess import estimate_tokens, format_tokens
 
 FOLDER_CONFIRM_LIMIT = 200
@@ -72,6 +73,8 @@ def _create_window() -> Tk:
 
 def _system_is_dark() -> bool:
     try:
+        if MAC:
+            return mac_is_dark()
         import winreg
 
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
@@ -79,11 +82,6 @@ def _system_is_dark() -> bool:
             return winreg.QueryValueEx(key, "AppsUseLightTheme")[0] == 0
     except Exception:
         return False
-
-
-def reveal_in_folder(path: Path) -> None:
-    """Abre a pasta no Explorer com o arquivo já selecionado."""
-    subprocess.Popen(["explorer", f"/select,{path}"])
 
 
 def _on_screen(geometry: str) -> bool:
@@ -297,6 +295,11 @@ class MainWindow:
         self.tree.bind("<Alt-Up>", lambda event: self._move(-1))
         self.tree.bind("<Alt-Down>", lambda event: self._move(1))
         self.window.bind("<Control-v>", lambda event: self._paste_files())
+        if MAC:  # Command no lugar de Control; botão direito é o 2
+            self.window.bind("<Command-v>", lambda event: self._paste_files())
+            self.tree.bind("<Command-a>", lambda event: self.tree.selection_set(self.tree.get_children()))
+            self.tree.bind("<Button-2>", self._show_menu)
+            self.tree.bind("<BackSpace>", lambda event: self._remove_selected())
 
         self.menu = Menu(self.window, tearoff=False)
         self.menu.add_command(label="Abrir o Markdown", command=self._open_selected)
@@ -1054,7 +1057,7 @@ class MainWindow:
         if open_after and outputs and not cancelled:
             try:
                 if len(outputs) == 1:
-                    os.startfile(outputs[0])  # type: ignore[attr-defined]
+                    open_path(outputs[0])
                 else:
                     reveal_in_folder(outputs[-1])
             except OSError:
@@ -1087,7 +1090,7 @@ class MainWindow:
             return
         for output in outputs[:5]:  # no máximo 5 de uma vez, para não abrir dezenas de janelas
             try:
-                os.startfile(output)  # type: ignore[attr-defined]
+                open_path(output)
             except OSError as exc:
                 self.status_var.set(f"Não foi possível abrir {output.name}: {exc}")
 
