@@ -2,7 +2,7 @@
 from PyInstaller.utils.hooks import collect_data_files
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('config.json', '.'), ('resources\\icon.ico', 'resources')]
+datas = [('config.json', '.'), ('resources\\icon.ico', 'resources'), ('D:\\Fora-do-OneDrive\\ocr\\tessdata-best\\por.traineddata', 'resources\\tessdata'), ('D:\\Fora-do-OneDrive\\ocr\\tessdata-best\\eng.traineddata', 'resources\\tessdata')]
 binaries = []
 hiddenimports = ['pptx', 'olefile', 'sv_ttk', 'plyer.platforms.win.notification']
 datas += collect_data_files('tkinterdnd2')
@@ -41,7 +41,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name='MDNoronha',
+    name='NoronhaMarkdown',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -61,5 +61,5 @@ coll = COLLECT(
     strip=False,
     upx=True,
     upx_exclude=[],
-    name='MDNoronha',
+    name='NoronhaMarkdown',
 )
