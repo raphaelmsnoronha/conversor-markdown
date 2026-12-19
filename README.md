@@ -193,6 +193,8 @@ Teste com os mesmos arquivos (versão 1 × 2): PDF escaneado torto de 8 páginas
 
 ## Licença
 
-Código sob a [Licença MIT](LICENSE): qualquer pessoa pode usar, modificar e redistribuir, mantendo o aviso de autoria.
+Copyright (c) 2026 Raphael Noronha
 
-Bibliotecas de terceiros mantêm as próprias licenças. Atenção: o [PyMuPDF/pymupdf4llm](https://github.com/pymupdf/PyMuPDF) é AGPL-3.0. Quem **distribuir o .exe** (que embute o PyMuPDF) precisa seguir a AGPL, ou obter licença comercial da Artifex. Usar o programa no próprio computador não tem restrição.
+Código sob a [GNU Affero General Public License v3.0 ou posterior](LICENSE) (AGPL-3.0-or-later), sem garantia. Você pode usar, modificar e redistribuir; quem distribuir o programa (inclusive o .exe) ou oferecê-lo pela rede precisa entregar o código-fonte, com as modificações, sob a mesma licença.
+
+A escolha acompanha o [PyMuPDF/pymupdf4llm](https://github.com/pymupdf/PyMuPDF), que é AGPL-3.0 e vai embutido no .exe. Bibliotecas de terceiros mantêm as próprias licenças. Versões publicadas antes desta mudança continuam sob a licença MIT.
