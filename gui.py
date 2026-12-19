@@ -15,6 +15,7 @@ from tkinter import BooleanVar, Menu, StringVar, Tk, filedialog, messagebox, ttk
 from config import APP_ID, APP_NAME, config_error, load_config, resource_path, save_setting
 from conversion import Converted, convert_text, merge_documents, save_markdown
 from converters.common import ConversionCancelled, check_cancel
+from eta import MIN_ELAPSED, file_units_done, format_duration, page_progress, remaining_seconds, work_units
 from file_detector import DIALOG_FILETYPES, TYPE_LABELS, detect_file_type, is_supported
 from logger import setup_logger
 from markdown_writer import validate_output_path, write_markdown
@@ -102,6 +103,18 @@ class MainWindow:
         self.progress_text = ""
         self.current_label = ""
         self.current_iid = ""
+        # Estimativa de tempo: peso de cada arquivo (páginas do PDF; 1 para o resto)
+        self.units: dict[str, int] = {}
+        self.total_units = 0
+        self.done_units = 0.0
+        self.skipped_units = 0  # arquivos com erro: não entram no ritmo
+        self.ocr_done = self.ocr_total = 0
+        self.merging = False
+        self.text_phase = False  # True: lendo o texto digital; False: OCR
+        self.job_count = 0
+        self.file_fraction = 0.0
+        self.file_started_at = 0.0
+        self.ocr_started_at = 0.0
         self.merged_tokens = 0
         self.last_output: Path | None = None
         self.closing = False
@@ -696,6 +709,12 @@ class MainWindow:
             taken: set[Path] = set()  # saídas deste lote: não se sobrescrevem entre si
             errors = 0
             cancelled = False
+            weights: dict[str, int] = {}
+            for iid, path in jobs:
+                if cancel.is_set():
+                    break
+                weights[iid] = work_units(path)
+            post(lambda w=weights: self._set_units(w))
             for number, (iid, path) in enumerate(jobs, 1):
                 if cancel.is_set():
                     cancelled = True
@@ -725,9 +744,10 @@ class MainWindow:
                     errors += 1
                     self.logger.exception("Falha ao converter %s", path)
                     post(lambda i=iid, e=str(exc) or type(exc).__name__: self._job_failed(i, e))
-                post(lambda n=number: self.bar.configure(value=n))
+                post(lambda i=iid: self._advance(i))
 
             if merged_path is not None and len(converted) == len(jobs):
+                post(self._merging)
                 try:
                     check_cancel(cancel)
                     text = merge_documents(
@@ -759,10 +779,63 @@ class MainWindow:
         except Exception:
             self.logger.exception("Falha ao atualizar a janela")
         if self.running:
-            elapsed = int(time.monotonic() - self.started_at)
-            self.progress_var.set(f"{self.progress_text}  ·  {elapsed // 60:02d}:{elapsed % 60:02d}")
+            self.progress_var.set(self._progress_line(time.monotonic()))
         if not self.closing or self.running:
             self.window.after(80, self._pump_events)
+
+    # ------------------------------------------------------------------ tempo estimado
+
+    def _file_remaining(self, now: float) -> float | None:
+        if self.file_fraction <= 0:
+            return None
+        return remaining_seconds(now - self.ocr_started_at, self.file_fraction, 1.0)
+
+    def _total_remaining(self, now: float) -> float | None:
+        current = 0.0
+        if self.text_phase:
+            current = min(self.ocr_done, self.units.get(self.current_iid, 1))
+        elif self.ocr_total:
+            current = file_units_done(self.units.get(self.current_iid, 1), self.ocr_done, self.ocr_total)
+        done = self.done_units + current
+        return remaining_seconds(now - self.started_at, done, self.total_units - self.skipped_units)
+
+    def _progress_line(self, now: float) -> str:
+        """Ex.: '2/5 · peticao.pdf · OCR: página 12 de 80  ·  01:10  ·  esta etapa: falta ~03:20  ·  total: falta ~08:00'."""
+        elapsed = now - self.started_at
+        parts = [self.progress_text, format_duration(elapsed)]
+        file_left = self._file_remaining(now)
+        if file_left is not None:
+            parts.append(f"esta etapa: falta ~{format_duration(file_left)}")
+        if self.merging:
+            pass
+        elif self.job_count > 1:
+            total_left = self._total_remaining(now)
+            if total_left is not None:
+                parts.append(f"total: falta ~{format_duration(total_left)}")
+            elif elapsed >= MIN_ELAPSED:
+                parts.append("total: calculando…")
+        return "  ·  ".join(part for part in parts if part)
+
+    def _set_units(self, weights: dict[str, int]) -> None:
+        self.units = dict(weights)
+        self.total_units = sum(weights.values())
+        if self.total_units:
+            self.bar.configure(maximum=self.total_units, value=self.done_units)
+
+    def _advance(self, iid: str) -> None:
+        weight = self.units.get(iid, 1)
+        item = self.items.get(iid)
+        if item is not None and item.status == "erro":
+            self.skipped_units += weight
+        else:
+            self.done_units += weight
+        self.file_fraction, self.ocr_done, self.ocr_total, self.text_phase = 0.0, 0, 0, False
+        self.bar.configure(value=self.done_units + self.skipped_units)
+
+    def _merging(self) -> None:
+        self.merging = True
+        self.file_fraction = 0.0
+        self.progress_text = "Juntando e gravando o Markdown reunido…"
 
     def _set_running(self, running: bool, total: int = 0) -> None:
         state = "disabled" if running else "normal"
@@ -771,13 +844,18 @@ class MainWindow:
             widget.configure(state=state)
         self.cancel_button.configure(state="normal" if running else "disabled", text="Cancelar")
         if running:
-            self.started_at = time.monotonic()
+            self.started_at = self.file_started_at = time.monotonic()
+            self.units, self.total_units, self.done_units, self.skipped_units = {}, 0, 0.0, 0
+            self.job_count, self.file_fraction, self.merging = total, 0.0, False
+            self.ocr_done = self.ocr_total = 0
             self.progress_text = "Preparando…"
             self.bar.configure(maximum=max(total, 1), value=0)
             self.status_var.set("Convertendo… A janela continua livre; use Cancelar para interromper.")
 
     def _job_started(self, iid: str, number: int, total: int, path: Path) -> None:
         self.current_iid = iid
+        self.file_started_at = self.ocr_started_at = time.monotonic()
+        self.file_fraction, self.ocr_done, self.ocr_total, self.text_phase = 0.0, 0, 0, False
         self.current_label = f"{number}/{total}  ·  {path.name}"
         self.progress_text = self.current_label
         item = self.items.get(iid)
@@ -788,9 +866,17 @@ class MainWindow:
 
     def _job_detail(self, message: str) -> None:
         self.progress_text = f"{self.current_label}  ·  {message}"
+        pages = page_progress(message)
+        if pages is not None:
+            self.ocr_done, self.ocr_total = pages
+            self.text_phase = message.startswith("Texto")
+            if self.ocr_done == 0:
+                self.ocr_started_at = time.monotonic()
+            self.file_fraction = self.ocr_done / self.ocr_total
         item = self.items.get(self.current_iid)
         if item and item.status == "convertendo":
-            item.note = message
+            file_left = self._file_remaining(time.monotonic())
+            item.note = f"{message} · falta ~{format_duration(file_left)}" if file_left else message
             self._update_row(self.current_iid)
 
     def _job_prepared(self, iid: str) -> None:

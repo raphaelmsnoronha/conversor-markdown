@@ -166,9 +166,12 @@ def _repair_legacy_tables(text: str) -> str:
     return re.sub(r"^\|([^\\\n]+)\|\n(\|(?: *---+ *\|)+)\n\|([^\\\n]+)\|$", repair, text, flags=re.M)
 
 
+_TEXT_BLOCK = 10  # páginas digitais por chamada do extrator (para mostrar o andamento)
+
+
 def _markdown_pages(
     document: fitz.Document, config: AppConfig, indexes: list[int], warnings: list[str],
-    cancel: threading.Event | None = None,
+    cancel: threading.Event | None = None, progress: ProgressFn | None = None,
 ) -> dict[int, str]:
     if not indexes:
         return {}
@@ -178,8 +181,10 @@ def _markdown_pages(
         if hasattr(pymupdf4llm, "use_layout"):
             pymupdf4llm.use_layout(layout)
         options = {"use_ocr": False} if layout else {}
+        # ignore_images: o programa só gera texto, e PDFs de processo referenciam centenas de
+        # imagens repetidas em cada página (sem isso, ~13 s por página em vez de ~0,8 s).
         chunks = pymupdf4llm.to_markdown(document, pages=page_numbers, page_chunks=True,
-                                         show_progress=False, **options)
+                                         show_progress=False, ignore_images=True, **options)
         if len(chunks) != len(page_numbers):
             raise RuntimeError("O extrator retornou um número de páginas diferente do solicitado.")
         texts = [chunk.get("text", "").strip() for chunk in chunks]
@@ -191,21 +196,36 @@ def _markdown_pages(
     layout = previous_layout and config.pdf_layout != "off"
     try:
         try:
-            pages = to_markdown(indexes, layout)
+            pages = {}
+            for start in range(0, len(indexes), _TEXT_BLOCK):
+                check_cancel(cancel)
+                pages.update(to_markdown(indexes[start:start + _TEXT_BLOCK], layout))
+                report(progress, f"Texto: página {len(pages)} de {len(indexes)}")
         except (RuntimeError, ValueError, TypeError, IndexError, KeyError, ImportError, OSError):
             logger.warning("Falha ao extrair Markdown do PDF; tentando recuperar o texto.", exc_info=True)
             pages = _raw_pages(document, indexes, cancel)
             warnings.append("PDF com defeito")
             return pages
-        if not layout:
-            return pages
-
         raw = _raw_pages(document, indexes, cancel)
         raw_words = {index: _words(text) for index, text in raw.items()}
 
         def recall(index: int, text: str) -> float:
             found = set(_words(text))
             return sum(word in found for word in raw_words[index]) / max(1, len(raw_words[index]))
+
+        if not layout:
+            # O extrator às vezes descarta trechos (ou a página inteira); aí vale o texto simples.
+            lost = [index for index in indexes
+                    if len(raw_words[index]) >= 20 and recall(index, pages[index]) < 0.9]
+            for index in lost:
+                pages[index] = raw[index]
+            if lost:
+                if len(lost) <= 8:
+                    where = "Página(s) " + ", ".join(str(index + 1) for index in lost)
+                else:
+                    where = f"{len(lost)} páginas"
+                warnings.append(f"{where}: usado o texto simples (o extrator perdia palavras)")
+            return pages
 
         weak = []
         for index in indexes:
@@ -246,6 +266,9 @@ def _render_page(page: fitz.Page, kind: str, config: AppConfig) -> tuple[Image.I
     return image, above, below
 
 
+_OCR_FAILED = "[OCR falhou nesta página; confira o original.]"
+
+
 def _internal_ocr(
     document: fitz.Document,
     kinds: dict[int, str],
@@ -261,6 +284,7 @@ def _internal_ocr(
     pending = {}
     stop = threading.Event()
     workers = _workers(config)
+    report(progress, f"OCR: página 0 de {len(kinds)}")  # marca o início do OCR (tempo estimado)
 
     def read(image: Image.Image, above: list[str], below: list[str]) -> tuple[str, int]:
         with image:
@@ -286,7 +310,13 @@ def _internal_ocr(
                 check_cancel(cancel)
                 _remaining(deadline, config)
                 for future in done:
-                    texts[pending.pop(future)] = future.result()
+                    index = pending.pop(future)
+                    try:
+                        texts[index] = future.result()
+                    except RuntimeError:
+                        # Uma página ruim não derruba o documento: fica marcada e avisada.
+                        logger.warning("Falha no OCR da página %d.", index + 1, exc_info=True)
+                        texts[index] = (_OCR_FAILED, 0)
                     report(progress, f"OCR: página {len(texts)} de {len(kinds)}")
             check_cancel(cancel)
             _remaining(deadline, config)
@@ -313,7 +343,7 @@ def _extract_pdf(
         digital = [index for index, kind in classes.items() if kind == "texto"]
         mixed = sum(kind == "mista" for kind in ocr.values())
         report(progress, f"Lendo {document.page_count} página(s)…")
-        pages = _markdown_pages(document, config, digital, warnings, cancel)
+        pages = _markdown_pages(document, config, digital, warnings, cancel, progress)
         deadline = time.monotonic() + config.ocr_timeout_min * 60 if config.ocr_timeout_min else None
         if ocr:
             method = "pdf-ocr"
@@ -347,11 +377,19 @@ def _extract_pdf(
                     method = "pdf-ocrmypdf+interno"
                     warnings.append(f"OCRmyPDF deixou {len(fallback)} página(s) com pouco texto; refeitas pelo OCR interno")
                 for index, (text, count) in _internal_ocr(document, fallback, config, progress, cancel, deadline).items():
+                    if text == _OCR_FAILED and pages.get(index):
+                        continue  # fica o texto do OCRmyPDF
                     if len(text) > len(pages.get(index, "")):
                         pages[index] = text
                         fixes[index] = count
             if mixed:
                 warnings.append(f"{mixed} página(s) escaneada(s) com carimbo em texto: OCR aplicado ao corpo")
+            failed = [index for index in ocr if pages.get(index) == _OCR_FAILED]
+            if failed:
+                if not any(text and text != _OCR_FAILED for text in pages.values()):
+                    raise RuntimeError("O OCR falhou em todas as páginas do PDF.")
+                warnings.append("OCR falhou na(s) página(s) " + ", ".join(str(index + 1) for index in failed)
+                                + "; confira o original")
             missing = [index for index in ocr if not pages.get(index)]
             pages.update(_raw_pages(document, missing, cancel))
         if document.is_repaired or "PDF com defeito" in warnings:

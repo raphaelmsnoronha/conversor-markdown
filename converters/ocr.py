@@ -23,6 +23,24 @@ _OCR_TIMEOUT_SECONDS = 120
 logger = logging.getLogger("markdown_converter")
 
 
+class _OcrTimeoutError(RuntimeError):
+    """Erro interno para sinalizar estouro de tempo do Tesseract mantendo RuntimeError."""
+
+
+def _is_timeout_error(exc: RuntimeError) -> bool:
+    return (
+        isinstance(exc, _OcrTimeoutError)
+        or isinstance(exc.__cause__, subprocess.TimeoutExpired)
+        or "passou do limite de" in str(exc)
+    )
+
+
+def _scale_image(image: Image.Image, factor: float) -> Image.Image:
+    width = max(1, round(image.width * factor))
+    height = max(1, round(image.height * factor))
+    return image.resize((width, height), Image.Resampling.LANCZOS)
+
+
 def tessdata_env(config: AppConfig, *, need_configs: bool = False) -> dict[str, str]:
     tessdata_dir = _resolve_tessdata_dir(config)
     if need_configs and tessdata_dir and not (tessdata_dir / "configs" / "hocr").is_file():
@@ -71,18 +89,48 @@ def recognize_image(
             text = _ocr(command, source, config.ocr_language, 3, env, cancel)
             words = len(text.split())
             if words < 200:
-                alt = _ocr(command, source, config.ocr_language, 6, env, cancel)
-                if len(alt.split()) > words * 1.3:
-                    text = alt
+                try:
+                    alt = _ocr(command, source, config.ocr_language, 6, env, cancel)
+                except RuntimeError as exc:
+                    if not _is_timeout_error(exc):
+                        raise
+                    logger.warning(
+                        "Tesseract estourou o tempo na tentativa alternativa (PSM 6); "
+                        "mantendo o resultado já obtido."
+                    )
+                else:
+                    if len(alt.split()) > words * 1.3:
+                        text = alt
             return text
 
-        text = recognize(image)
+        working_image = image
+        try:
+            text = recognize(working_image)
+        except RuntimeError as exc:
+            if not _is_timeout_error(exc):
+                raise
+            logger.warning(
+                "Tesseract estourou o tempo na primeira passada; "
+                "tentando novamente com a imagem reduzida a 60%."
+            )
+            working_image = _scale_image(image, 0.6)
+            text = recognize(working_image)
+
         if config.ocr_osd and not rotation and (_text_quality(text) < 0.5 or len(text.split()) < 15):
-            gray = ImageOps.grayscale(image)
+            gray = ImageOps.grayscale(working_image)
             if sum(gray.histogram()[:200]):
-                alt = recognize(image.transpose(Image.Transpose.ROTATE_180))
-                if _text_quality(alt) * len(alt.split()) > _text_quality(text) * len(text.split()):
-                    text = alt
+                try:
+                    alt = recognize(working_image.transpose(Image.Transpose.ROTATE_180))
+                except RuntimeError as exc:
+                    if not _is_timeout_error(exc):
+                        raise
+                    logger.warning(
+                        "Tesseract estourou o tempo na tentativa com rotação de 180°; "
+                        "mantendo o resultado já obtido."
+                    )
+                else:
+                    if _text_quality(alt) * len(alt.split()) > _text_quality(text) * len(text.split()):
+                        text = alt
     if not config.ocr_legal_fix:
         return text, 0
     text, changes = fix_legal_ocr(text)
@@ -165,7 +213,9 @@ def _ocr(
             "'tesseract_cmd' no config.json."
         ) from exc
     except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(f"O Tesseract passou do limite de {_OCR_TIMEOUT_SECONDS} segundos por tentativa.") from exc
+        raise _OcrTimeoutError(
+            f"O Tesseract passou do limite de {_OCR_TIMEOUT_SECONDS} segundos por tentativa."
+        ) from exc
 
 
 def deskew(image: Image.Image, limit: float = 6.0, step: float = 0.25, *, cancel: Event | None = None) -> Image.Image:
